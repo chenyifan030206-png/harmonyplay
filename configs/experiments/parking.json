@@ -4,7 +4,7 @@
   "base_profile": "BMW_ID85",
   "description": "停车复测时延长等待车机邀请的窗口",
   "compatible_app_versions": [
-    "0.1.0"
+    "0.1.1"
   ],
   "overrides": {
     "invite_ms": 45000,
