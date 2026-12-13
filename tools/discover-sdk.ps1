@@ -11,6 +11,7 @@ function Find-ToolPath($Paths){
 $roots=@($Root,$env:DEVECO_STUDIO,$env:DEVECO_HOME,$previous.root)
 if($env:DEVECO_SDK_HOME){$roots+=Split-Path $env:DEVECO_SDK_HOME}
 $roots+=Get-ItemProperty -Path 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*','HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue|Where-Object DisplayName -Match 'DevEco'|ForEach-Object InstallLocation
+$roots+=Get-ChildItem 'D:\HarmonyPlayTools' -Directory -Filter 'DevEco-*' -ErrorAction SilentlyContinue|ForEach-Object FullName
 $folders=@("$env:LOCALAPPDATA\Huawei","$env:USERPROFILE\Downloads","$env:USERPROFILE\Desktop","$env:LOCALAPPDATA\Programs")
 foreach($vol in Get-PSDrive -PSProvider FileSystem|Where-Object Name -Match '^[A-Z]$'){
   $folders+=@("$($vol.Root)Program Files\Huawei","$($vol.Root)Program Files","$($vol.Root)Huawei",$vol.Root)

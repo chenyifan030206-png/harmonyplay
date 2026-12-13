@@ -25,10 +25,17 @@ if($missing){
 }
 if($Mode -eq 'Debug' -and !$tools.sign){throw 'Official signing verifier unavailable'}
 $oldPath=$env:PATH
+$oldSpec=$env:ComSpec
+$oldNodeHome=$env:NODE_HOME
+$hvigorJs=Join-Path (Split-Path $tools.hvigor) 'hvigorw.js'
 $oldSdk=$env:DEVECO_SDK_HOME
 $oldJava=$env:JAVA_HOME
 function Invoke-BuildStep([string]$Command,[string[]]$Arguments) {
-  $output=& $Command @Arguments 2>&1
+  if($Command -eq $tools.hvigor -and (Test-Path $hvigorJs)){
+    $output=& $tools.node $hvigorJs @Arguments 2>&1
+  } else {
+    $output=& $Command @Arguments 2>&1
+  }
   $code=$LASTEXITCODE
   $output|Out-File -FilePath $log -Append
   if($code){throw "Build step failed ($code). See private log"}
@@ -36,6 +43,10 @@ function Invoke-BuildStep([string]$Command,[string[]]$Arguments) {
 try {
   $env:JAVA_HOME=Split-Path (Split-Path $tools.java)
   $env:DEVECO_SDK_HOME=$tools.sdk
+  # Node worker environments are case sensitive. Use the OS shell's full path for es2abc.
+  $env:NODE_HOME=Split-Path $tools.node
+  Remove-Item Env:Path,Env:ComSpec -ErrorAction SilentlyContinue
+  $env:comspec="$env:SystemRoot\System32\cmd.exe"
   $env:PATH="$(Split-Path $tools.node);$(Split-Path $tools.java);$(Split-Path $tools.ohpm);$(Split-Path $tools.hvigor);$oldPath"
   $src=Join-Path $run 'src'
   if($Mode -eq 'Baseline'){
@@ -88,7 +99,10 @@ try {
   if($Mode -eq 'Debug' -and $src -and (Test-Path "$src/build-profile.json5")){
     Copy-Item -LiteralPath "$repo/build-profile.json5" -Destination "$src/build-profile.json5" -Force
   }
-  $env:PATH=$oldPath
+  Remove-Item Env:PATH,Env:comspec -ErrorAction SilentlyContinue
+  $env:Path=$oldPath
+  $env:ComSpec=$oldSpec
+  $env:NODE_HOME=$oldNodeHome
   $env:JAVA_HOME=$oldJava
   $env:DEVECO_SDK_HOME=$oldSdk
 }

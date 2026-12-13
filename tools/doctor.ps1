@@ -31,15 +31,15 @@ try {
   }
   $report=[ordered]@{
     paths=$tools
-    studio=if($tools.studio){(Get-Item $tools.studio).VersionInfo.ProductVersion}else{'MISSING'}
+    studio=if($tools.studio){(Get-Content (Join-Path $tools.root 'product-info.json') -Raw | ConvertFrom-Json).version}else{'MISSING'}
     sdkComponents=$manifest
     apiSupport=if($manifest.Count){@($manifest|Where-Object api|ForEach-Object api|Sort-Object -Unique)}else{'UNKNOWN'}
-    expectedVendorRange='4.0.0(10)..26.0.0 for release 26.0.0.865 only'
+    expectedVendorRange=if($tools.sdk -and $meta -and (Test-Path $meta)){'4.0.0(10)..'+(Get-Content $meta -Raw|ConvertFrom-Json).data.platformVersion}else{'UNKNOWN'}
     hostNode=Get-ToolVersion $tools.hostNode '-v'
     buildNode=Get-ToolVersion $tools.node '-v'
     jdk=Get-ToolVersion $tools.java '-version'
     ohpm=if($tools.node){Get-ToolVersion $tools.ohpm '-v'}else{'UNAVAILABLE'}
-    hvigor=if($tools.node){Get-ToolVersion $tools.hvigor '-v'}else{'UNAVAILABLE'}
+    hvigor=if($tools.node -and $tools.hvigor){(& $tools.node (Join-Path (Split-Path $tools.hvigor) 'hvigorw.js') -v |Out-String).Trim()}else{'UNAVAILABLE'}
     hdc=Get-ToolVersion $tools.hdc '-v'
     hdcTargets=$targets
     signingTool=[bool]$tools.sign
