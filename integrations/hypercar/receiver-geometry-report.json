@@ -5,6 +5,10 @@
       1280,
       720
     ],
+    "source": [
+      1280,
+      720
+    ],
     "content": [
       0,
       0,
@@ -19,6 +23,10 @@
     "case": "ultrawide",
     "screen": [
       1920,
+      720
+    ],
+    "source": [
+      1280,
       720
     ],
     "content": [
@@ -37,6 +45,10 @@
       1920,
       864
     ],
+    "source": [
+      1920,
+      1080
+    ],
     "content": [
       202,
       6,
@@ -52,6 +64,10 @@
     "screen": [
       1024,
       768
+    ],
+    "source": [
+      1280,
+      720
     ],
     "content": [
       0,
@@ -69,6 +85,10 @@
       720,
       1280
     ],
+    "source": [
+      1080,
+      1920
+    ],
     "content": [
       25,
       39,
@@ -85,6 +105,10 @@
       1920,
       720
     ],
+    "source": [
+      1080,
+      1920
+    ],
     "content": [
       766,
       16,
@@ -92,6 +116,126 @@
       688
     ],
     "decoded_sha256": "aa36a51d558b5c428ad63e639247274be42020e3441a68db3d8827f0305892af",
+    "reference_points": 5,
+    "outside_probes": 4
+  },
+  {
+    "case": "pura_outer_landscape",
+    "screen": [
+      1920,
+      720
+    ],
+    "source": [
+      1848,
+      1264
+    ],
+    "content": [
+      457,
+      16,
+      1005,
+      688
+    ],
+    "decoded_sha256": "c2dce569c2f403bb784f2df1a29ec26e999dd63ec415a25b662cdf9d0407cbad",
+    "reference_points": 5,
+    "outside_probes": 4
+  },
+  {
+    "case": "pura_outer_portrait",
+    "screen": [
+      1920,
+      720
+    ],
+    "source": [
+      1264,
+      1848
+    ],
+    "content": [
+      725,
+      16,
+      470,
+      688
+    ],
+    "decoded_sha256": "59823ebf156891adcb9b7786666c034443b8741c520a502f13c7717358f77086",
+    "reference_points": 5,
+    "outside_probes": 4
+  },
+  {
+    "case": "pura_inner_landscape",
+    "screen": [
+      1920,
+      720
+    ],
+    "source": [
+      2584,
+      1828
+    ],
+    "content": [
+      474,
+      16,
+      972,
+      688
+    ],
+    "decoded_sha256": "80d5e6c385c7e5eff693157488785c20d60b87c84eef8af35b54fe47fab4fa95",
+    "reference_points": 5,
+    "outside_probes": 4
+  },
+  {
+    "case": "pura_inner_portrait",
+    "screen": [
+      1920,
+      720
+    ],
+    "source": [
+      1828,
+      2584
+    ],
+    "content": [
+      717,
+      16,
+      486,
+      688
+    ],
+    "decoded_sha256": "83ed386c7f1fc834234a3218323032a6dd5b5c0ced8d681b2bdb13e4c9ba7491",
+    "reference_points": 5,
+    "outside_probes": 4
+  },
+  {
+    "case": "pura_outer_compact",
+    "screen": [
+      1280,
+      480
+    ],
+    "source": [
+      1848,
+      1264
+    ],
+    "content": [
+      301,
+      8,
+      678,
+      464
+    ],
+    "decoded_sha256": "6a807f68e899bb77f065ae37359d63e8f1897cbf5d7e4e865fe055e2d59325df",
+    "reference_points": 5,
+    "outside_probes": 4
+  },
+  {
+    "case": "pura_inner_compact",
+    "screen": [
+      1280,
+      480
+    ],
+    "source": [
+      2584,
+      1828
+    ],
+    "content": [
+      312,
+      8,
+      655,
+      464
+    ],
+    "decoded_sha256": "4b96d47ff5e39b6ecf9d2ca6ef7de58b9de939a13e01a98a59694a59ba55a3a6",
     "reference_points": 5,
     "outside_probes": 4
   }

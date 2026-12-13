@@ -15,6 +15,13 @@ fun main() {
         Screen("compact_4_3", 1024, 768, TranscodeRect(0, 0, 1024, 768), 1280, 720),
         Screen("portrait", 720, 1280, TranscodeRect(12, 39, 696, 1190), 1080, 1920),
         Screen("ultrawide_portrait_input", 1920, 720, TranscodeRect(20, 16, 1880, 688), 1080, 1920),
+        // Huawei nominal physical display sizes as synthetic input; not captured phone frames.
+        Screen("pura_outer_landscape", 1920, 720, TranscodeRect(20, 16, 1880, 688), 1848, 1264),
+        Screen("pura_outer_portrait", 1920, 720, TranscodeRect(20, 16, 1880, 688), 1264, 1848),
+        Screen("pura_inner_landscape", 1920, 720, TranscodeRect(20, 16, 1880, 688), 2584, 1828),
+        Screen("pura_inner_portrait", 1920, 720, TranscodeRect(20, 16, 1880, 688), 1828, 2584),
+        Screen("pura_outer_compact", 1280, 480, TranscodeRect(12, 8, 1256, 464), 1848, 1264),
+        Screen("pura_inner_compact", 1280, 480, TranscodeRect(12, 8, 1256, 464), 2584, 1828),
     )
     println("name,screen_w,screen_h,safe_x,safe_y,safe_w,safe_h,source_w,source_h,content_x,content_y,content_w,content_h")
     for ((name, w, h, safe, sw, sh) in screens) {
