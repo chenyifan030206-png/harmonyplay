@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "profile_id",
+    "base_profile",
+    "description",
+    "compatible_app_versions",
+    "overrides",
+    "test_objective"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1
+    },
+    "profile_id": {
+      "type": "string",
+      "pattern": "^[a-z_]{1,18}$"
+    },
+    "base_profile": {
+      "const": "BMW_ID85"
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "compatible_app_versions": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^\\d+\\.\\d+\\.\\d+$"
+      },
+      "contains": {
+        "const": "0.1.1"
+      }
+    },
+    "overrides": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": false,
+      "properties": {
+        "invite_ms": {
+          "type": "integer",
+          "minimum": 10000,
+          "maximum": 90000
+        },
+        "retries": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2
+        },
+        "step_ms": {
+          "type": "integer",
+          "minimum": 3000,
+          "maximum": 20000
+        },
+        "log_limit": {
+          "type": "integer",
+          "minimum": 64,
+          "maximum": 512
+        }
+      }
+    },
+    "test_objective": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

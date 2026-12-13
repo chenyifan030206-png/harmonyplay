@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "profile_id": "parking",
+  "base_profile": "BMW_ID85",
+  "description": "停车复测时延长等待车机邀请的窗口",
+  "compatible_app_versions": [
+    "0.1.1"
+  ],
+  "overrides": {
+    "invite_ms": 45000,
+    "retries": 1
+  },
+  "test_objective": "比较首轮与第二轮 RFCOMM 邀请情况"
+}

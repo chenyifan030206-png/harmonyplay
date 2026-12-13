@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "experiments": [
+    {
+      "id": "parking",
+      "commit": "59d83632139109bf1bc512b156a0322f3755662f",
+      "digest": "1ea6d362d0f6b21b632bcd6dbaf1da9d34b62279a5922aa773767d7b966fbd60",
+      "objective": "比较首轮与第二轮 RFCOMM 邀请情况",
+      "version": "0.1.1"
+    }
+  ]
+}
