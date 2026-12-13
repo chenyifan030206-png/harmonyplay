@@ -264,6 +264,7 @@ struct Index {
     }.width('100%').padding(18).alignItems(HorizontalAlign.Start).backgroundColor(ink).borderRadius(18)
     this.hint('HarmonyOS '+info.majorVersion+' · API '+info.sdkApiVersion+' · '+VERSION+' Lab')
     this.hint(COMMIT_SHA)
+    this.action('中文操作指南',()=>{this.go(6)})
     this.action('手机自检 · 离车可用',()=>{this.showTests=!this.showTests},true,true)
     if(this.showTests) {
       this.hint('T04 只验证本机注册和关闭。T10 将单独预览并等待同意。')
@@ -455,6 +456,36 @@ struct Index {
       }
     }
   }
+  @Builder
+  guidePage() {
+    this.action('返回首页',()=>{this.go(0)})
+    this.heading("先选适合你的方式")
+    this.hint("Pura X Max／鸿蒙 7：使用本原生版。不用安装 Shizuku。它是 Android 应用，不能给本版开通鸿蒙系统权限。")
+    this.hint("安卓 HyperCar：只有安卓手机具备系统无线调试，且 Shizuku 已运行、已给 HyperCar 授权，才按下文操作。卓易通能打开 APK，不代表它能访问手机的蓝牙、Wi‑Fi 和系统调试权限。")
+    this.heading("安装和离车自检")
+    this.hint("先确认拿到的是签名 HAP。安装失败时记下系统报错；不要反复安装未签名文件。")
+    this.hint("首次打开，点「手机自检 · 离车可用」→「一键自检」。在「诊断」看各项结果。自检通过不等于已连车。")
+    this.heading("停车后：选择车机并测试")
+    this.hint("打开手机蓝牙与 Wi‑Fi。若手机和车机都支持 HiCar，按车机的 HiCar 入口操作，回应用点「查看原厂 HiCar 状态」。")
+    this.hint("宝马只有无线 CarPlay 时，不走原厂 HiCar。点「读取已配对」或「搜索蓝牙」，选择车机并按系统提示确认；随后点「开始连接测试」。")
+    this.hint("配对成功不等于车机出画。目前本版可诊断连接，尚未验证能在 Pura X Max 上建立宝马 CarPlay 投屏。")
+    this.heading("没连上怎么查")
+    this.hint("先看「诊断」的最后通过项和失败阶段，再到「日志」复制脱敏日志。蓝牙阶段失败先核对配对；后续阶段失败不用反复删配对，也别一次改多个参数。")
+    this.hint("如看到「认证未实现」或 AUTH_NOT_IMPLEMENTED，说明本版没有进入完整投屏会话，不是车机拒绝了你的手机。退出时可点「停止测试」。")
+    this.heading("提交反馈")
+    this.hint("报手机系统版本、车机版本、是否出画或有声、失败阶段。先看报告预览，再决定是否发送；GitHub 提交可能公开。")
+    this.hint("不要提供账号口令、配对码、VIN、蓝牙地址、Wi‑Fi 信息或原始日志。可先复制脱敏日志，自己核对后再分享。")
+    this.heading("Shizuku：仅适用兼容的安卓手机")
+    this.hint("1. 从 Shizuku 项目官方渠道安装。准备一个可信 Wi‑Fi，打开安卓开发者选项，在其中开启「无线调试」。")
+    this.hint("2. 在 Shizuku 里点「配对」，回系统「无线调试」页面点「使用配对码配对设备」。把系统显示的码输进 Shizuku 的通知。配对码不要发给别人。")
+    this.hint("3. 回 Shizuku 点「启动」，确认页面显示正在运行。打开 HyperCar，选择「自绘车机 UI」，只给你确认来源的 HyperCar 授权。随后按 HyperCar 的车机界面连接。")
+    this.hint("4. 手机重启后，通常只要重新开启无线调试并点「启动」。配对记录不在时再配对。长期不用可撤销应用授权并关闭无线调试。")
+    this.heading("Shizuku：遇到问题")
+    this.hint("系统里没有安卓「无线调试」：不要把鸿蒙调试、HiCar 或卓易通的普通设置当成替代入口。Pura X Max 的原生 HarmonyPlay 不走 Shizuku。")
+    this.hint("搜不到配对：确认连接的是可信 Wi‑Fi、无线调试仍开启，而且 Shizuku 通知可显示；重新打开系统配对页面。")
+    this.hint("显示已配对但没运行：回 Shizuku 点「启动」再看状态。服务运行但 HyperCar 未获授权：去 Shizuku 查看已授权应用，只授权正确应用。")
+  }
+
   build() {
     Column({space:8}) {
       Row() {
@@ -478,6 +509,7 @@ struct Index {
           else if(this.tab===2) {this.logPage()}
           else if(this.tab===3) {this.configPage()}
           else if(this.tab===4) {this.archive()}
+          else if(this.tab===6) {this.guidePage()}
           else {this.accountPage()}
         }.alignItems(HorizontalAlign.Start).padding({left:16,right:16,bottom:36}).width('100%')
       }.layoutWeight(1).width('100%')
