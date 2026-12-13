@@ -55,7 +55,13 @@ class Lab {
   private savePrefs():void {
     this.put(this.dir+'/prefs',JSON.stringify({presets:this.presets,consent:this.consent}))
   }
-  authorize(allow:boolean=true):void {this.consent=allow;this.savePrefs()}
+  authorize(allow:boolean=true):void {
+    this.consent=allow
+    try {this.savePrefs()} catch {
+      this.consent=false
+      throw new Error('PERSIST')
+    }
+  }
   saveConfig(apply:boolean):void {
     const old=this.presets
     const next=new Presets()
@@ -70,6 +76,12 @@ class Lab {
     if(this.dir) return
     this.dir=path+'/lab'
     this.exit=exit
+    try {this.loadHistory()} catch {
+      this.consent=false
+      this.warning='本地存储读取失败，请检查可用空间并重启应用'
+    }
+  }
+  private loadHistory():void {
     if(!fs.accessSync(this.dir)) fs.mkdirSync(this.dir)
     if(fs.accessSync(this.dir+'/prefs')) {
       try {

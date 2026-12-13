@@ -13,6 +13,13 @@ $pkg=Get-Content "$Source/entry/oh-package.json5" -Raw|ConvertFrom-Json
 $pkg.dependencies|Add-Member -NotePropertyName 'libhpprobe.so' -NotePropertyValue 'file:./src/main/cpp/types/libhpprobe'
 $pkg|ConvertTo-Json -Depth 5|Set-Content "$Source/entry/oh-package.json5"
 $test="$Source/entry/src/main/ets/platform/SelfTest.ets"
-$body=(Get-Content $test -Raw).Replace("case 'T01':","case 'T01':"+[Environment]::NewLine+"          check(hp.probe(42)===0x4850002b)")
+$nativeCheck=@'
+case 'T01':
+          check(hp.probe(42)===0x4850002b)
+          let rejected=false
+          try {hp.probe(-1)} catch {rejected=true}
+          check(rejected && hp.probe(42)===0x4850002b)
+'@
+$body=(Get-Content $test -Raw).Replace("case 'T01':",$nativeCheck)
 if(!$body.Contains('hp.probe(42)')){throw 'T01 integration missing'}
 @("import hp from 'libhpprobe.so'",$body)|Set-Content $test

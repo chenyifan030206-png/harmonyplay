@@ -419,7 +419,12 @@ struct Index {
       this.action('清除凭据',()=>{this.account(1)},!this.pending)
     }
     if(this.granted) {
-      this.action('撤销持续范围授权',()=>{lab.authorize(false);this.consentId='';this.sync()})
+      this.action('撤销持续范围授权',()=>{
+        this.consentId=''
+        try {lab.authorize(false);this.message='已撤销持续范围授权'}
+        catch {this.message='本次已停用持续授权，撤销未能保存。请检查存储并重试'}
+        this.sync()
+      })
     }
     if(this.item) {
       this.heading('本次报告')

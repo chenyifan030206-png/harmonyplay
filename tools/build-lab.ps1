@@ -86,6 +86,10 @@ try {
   if($files.Count -ne 1){throw 'Missing or ambiguous HAP output'}
   $hap=$files[0]
   & "$PSScriptRoot/scan.ps1" -Hap $hap.FullName
+  if($Mode -ne 'Baseline'){
+    & "$PSScriptRoot/verify-lab.ps1" -Hap $hap.FullName -Commit $sha -NativeProbe:$NativeProbe |
+      Tee-Object -FilePath "$run/package.json" | Tee-Object -FilePath $log -Append
+  }
   $kind=if($Mode -eq 'Baseline'){'BASELINE'}else{'UNSIGNED'}
   if($Mode -eq 'Debug'){
     $verify=& $tools.java -jar $tools.sign verify-app -inFile $hap.FullName -outCertchain "$run/local-chain.cer" -outProfile "$run/local-profile.p7b" 2>&1
