@@ -92,7 +92,7 @@ try {
   }
   $kind=if($Mode -eq 'Baseline'){'BASELINE'}else{'UNSIGNED'}
   if($Mode -eq 'Debug'){
-    $verify=& $tools.java -jar $tools.sign verify-app -inFile $hap.FullName -outCertchain "$run/local-chain.cer" -outProfile "$run/local-profile.p7b" 2>&1
+    $verify=& $tools.java -jar $tools.sign verify-app -inFile $hap.FullName -outCertChain "$run/local-chain.cer" -outProfile "$run/local-profile.p7b" 2>&1
     if($LASTEXITCODE -or !(Test-Path "$run/local-chain.cer") -or !(Test-Path "$run/local-profile.p7b")){throw 'Signature not verified'}
     $kind='DEBUG_VERIFIED'
   }

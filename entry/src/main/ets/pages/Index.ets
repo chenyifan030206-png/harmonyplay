@@ -92,13 +92,18 @@ struct Index {
     try {await router.refresh()} catch {this.net='查询不可用'}
     this.sync()
   }
+  onBackPress():boolean {
+    if(this.tab!==6) return false
+    this.go(0)
+    return true
+  }
   private go(t:number):void {
     this.tab=t
     this.token=''
     this.consentId=''
     this.preview=''
     this.previewDigest=''
-    this.sync()
+    if(t!==6) this.sync()
     this.scroller.scrollTo({xOffset:0,yOffset:0})
   }
   private choose(id:string):void {
@@ -245,26 +250,28 @@ struct Index {
   @Builder
   hint(s:string) {
     Text(s).fontSize(14).lineHeight(21).fontColor(muted).copyOption(CopyOptions.LocalDevice)
+      .width('100%').wordBreak(WordBreak.BREAK_WORD)
   }
   @Builder
   controls() {
     Flex({wrap:FlexWrap.Wrap}) {
-      this.action('开始连接测试',()=>{this.start()},!this.running,true)
+      this.action('开始连接测试',()=>{this.start()},!this.running && this.target.length>0,true)
       this.action('停止测试',()=>{lab.stop('CANCEL')},this.running)
       this.action('原样复测',()=>{this.start('REPEAT')},!this.running && !!this.item?.data.ended && this.item?.data.test_type==='BMW_FIELD')
     }
   }
   @Builder
   home() {
+    Flex({wrap:FlexWrap.Wrap}) {
+      this.action('中文操作指南',()=>{this.go(6)})
+      this.action('查看诊断',()=>{this.go(1)})
+    }
     Column({space:8}) {
       Text('BMW  /  iDrive 8.5').fontColor('#9CDCE5').fontSize(15)
       Text(this.status).fontSize(22).fontWeight(FontWeight.Bold).fontColor(Color.White)
-      Text('车机会话未建立  ·  '+this.profile).fontColor(Color.White)
+      Text('停车诊断版 · 不支持无线 CarPlay 投屏').fontColor(Color.White)
       Text('蓝牙 '+this.bt+'   Wi-Fi / 网络 '+this.net).fontColor('#D8EBF6').fontSize(14)
     }.width('100%').padding(18).alignItems(HorizontalAlign.Start).backgroundColor(ink).borderRadius(18)
-    this.hint('HarmonyOS '+info.majorVersion+' · API '+info.sdkApiVersion+' · '+VERSION+' Lab')
-    this.hint(COMMIT_SHA)
-    this.action('中文操作指南',()=>{this.go(6)})
     this.action('手机自检 · 离车可用',()=>{this.showTests=!this.showTests},true,true)
     if(this.showTests) {
       this.hint('T04 只验证本机注册和关闭。T10 将单独预览并等待同意。')
@@ -278,11 +285,13 @@ struct Index {
       },(id:string)=>id+this.running)
     }
     this.heading('系统 HiCar')
+    this.hint('仅查询状态。车机只支持 CarPlay 时，请跳过这一步。')
     this.action('查看原厂 HiCar 状态',()=>{this.hicarStatus=readHiCarStatus()},!this.running)
     if(this.hicarStatus) {
       this.hint(this.hicarStatus)
     }
     this.heading('选择车机')
+    this.hint('先读取已配对设备，或搜索蓝牙，再点车机名称。配对只用于蓝牙诊断。')
     Flex({wrap:FlexWrap.Wrap}) {
       this.action('读取已配对',()=>{this.scan(false)},!this.running)
       this.action('搜索蓝牙',()=>{this.scan(true)},!this.running)
@@ -293,11 +302,12 @@ struct Index {
     },(name:string,n:number)=>name+n+this.target)
     this.controls()
     Flex({wrap:FlexWrap.Wrap}) {
-      this.action('查看诊断',()=>{this.go(1)})
       this.action('调整测试参数',()=>{this.go(3)})
       this.action('一键上传 GitHub',()=>{this.send()},!!this.item?.data.ended && !this.sending)
     }
-    this.hint('当前版本仅验证配对和车机发起的 RFCOMM 连接。未接入认证和投屏。')
+    this.heading('构建信息')
+    this.hint('HarmonyOS '+info.majorVersion+' · API '+info.sdkApiVersion+' · '+VERSION+' Lab · '+this.profile)
+    this.hint(COMMIT_SHA)
   }
   @Builder
   diagnosis() {
@@ -458,32 +468,36 @@ struct Index {
   }
   @Builder
   guidePage() {
-    this.action('返回首页',()=>{this.go(0)})
-    this.heading("先选适合你的方式")
-    this.hint("Pura X Max／鸿蒙 7：使用本原生版。不用安装 Shizuku。它是 Android 应用，不能给本版开通鸿蒙系统权限。")
-    this.hint("安卓 HyperCar：只有安卓手机具备系统无线调试，且 Shizuku 已运行、已给 HyperCar 授权，才按下文操作。卓易通能打开 APK，不代表它能访问手机的蓝牙、Wi‑Fi 和系统调试权限。")
-    this.heading("安装和离车自检")
-    this.hint("先确认拿到的是签名 HAP。安装失败时记下系统报错；不要反复安装未签名文件。")
-    this.hint("首次打开，点「手机自检 · 离车可用」→「一键自检」。在「诊断」看各项结果。自检通过不等于已连车。")
-    this.heading("停车后：选择车机并测试")
-    this.hint("打开手机蓝牙与 Wi‑Fi。若手机和车机都支持 HiCar，按车机的 HiCar 入口操作，回应用点「查看原厂 HiCar 状态」。")
-    this.hint("宝马只有无线 CarPlay 时，不走原厂 HiCar。点「读取已配对」或「搜索蓝牙」，选择车机并按系统提示确认；随后点「开始连接测试」。")
-    this.hint("配对成功不等于车机出画。目前本版可诊断连接，尚未验证能在 Pura X Max 上建立宝马 CarPlay 投屏。")
-    this.heading("没连上怎么查")
-    this.hint("先看「诊断」的最后通过项和失败阶段，再到「日志」复制脱敏日志。蓝牙阶段失败先核对配对；后续阶段失败不用反复删配对，也别一次改多个参数。")
-    this.hint("如看到「认证未实现」或 AUTH_NOT_IMPLEMENTED，说明本版没有进入完整投屏会话，不是车机拒绝了你的手机。退出时可点「停止测试」。")
-    this.heading("提交反馈")
-    this.hint("报手机系统版本、车机版本、是否出画或有声、失败阶段。先看报告预览，再决定是否发送；GitHub 提交可能公开。")
-    this.hint("不要提供账号口令、配对码、VIN、蓝牙地址、Wi‑Fi 信息或原始日志。可先复制脱敏日志，自己核对后再分享。")
-    this.heading("Shizuku：仅适用兼容的安卓手机")
+    this.heading('HarmonyPlay 中文操作指南')
+    this.hint("首页 → 中文操作指南。上下滑动阅读，点「返回首页」或用系统返回手势退出。指南可离线打开。")
+    this.heading("这版可以测什么")
+    this.hint("Pura X Max 搭载鸿蒙 7，请使用已为本机签名的原生 HAP。安装失败时记下系统报错，未签名文件不能用于真机测试。")
+    this.hint("这是停车诊断版。可以做手机自检、查看系统 HiCar 状态、检查普通蓝牙配对和等待车机发起串口连接。目前不能建立无线 CarPlay 会话，也不能投屏、传声或接收车机触控。")
+    this.heading("第一次打开")
+    this.hint("在「首页」点「手机自检 · 离车可用」，再点「一键自检」。应用会转到「诊断」。按需确认系统权限，查看「最后通过」和「首个失败」。")
+    this.hint("指南不需要网络。自检中的网络与 GitHub 项目需要联网，离线时可能失败。自检不会自动公开报告。")
+    this.heading("停车后检查车辆")
+    this.hint("如果手机和车机都支持 HiCar，请先按车机的 HiCar 入口操作，再回「首页」点「查看原厂 HiCar 状态」。这个按钮只读取系统状态。")
+    this.hint("若宝马只支持无线 CarPlay，请跳过 HiCar。打开蓝牙，点「读取已配对」。找不到车辆时，让车机进入可发现状态，再点「搜索蓝牙」。")
+    this.hint("点车机名称，按系统提示确认配对，再点「开始连接测试」。配对成功只能说明普通蓝牙可用。要结束等待，请点「停止测试」。")
+    this.heading("没连上怎么办")
+    this.hint("回「诊断」查看失败阶段。蓝牙阶段失败时，检查权限和配对后重新选择车机。若停在 RFCOMM，说明还需确认车机是否发起了串口连接。")
+    this.hint("看到 AUTH_NOT_IMPLEMENTED 表示应用尚未实现后续认证，不能据此判断车机拒绝连接。无需反复删除配对。")
+    this.heading("记录与反馈")
+    this.hint("在「日志」设置筛选条件，再点「复制脱敏日志」。分享前请自己核对，去掉设备标识、车架号、口令、地址和配对信息。")
+    this.hint("如需查看拟公开的内容，等测试结束后进入「GitHub」，点「预览实际上传内容」。只做本地测试时无需上传。请记录手机系统版本、车机版本和测试停在哪一步。")
+    this.heading("关于 Shizuku")
+    this.hint("Shizuku 说明仅适用于兼容 Android 的 HyperCar。原生 HarmonyPlay 不依赖 Shizuku，无需为它开启 Android 调试。卓易通能打开 APK 也不能证明它具备车机连接权限。")
+    this.heading("仅供兼容 Android 的 HyperCar 用户参考")
     this.hint("1. 从 Shizuku 项目官方渠道安装。准备一个可信 Wi‑Fi，打开安卓开发者选项，在其中开启「无线调试」。")
     this.hint("2. 在 Shizuku 里点「配对」，回系统「无线调试」页面点「使用配对码配对设备」。把系统显示的码输进 Shizuku 的通知。配对码不要发给别人。")
     this.hint("3. 回 Shizuku 点「启动」，确认页面显示正在运行。打开 HyperCar，选择「自绘车机 UI」，只给你确认来源的 HyperCar 授权。随后按 HyperCar 的车机界面连接。")
     this.hint("4. 手机重启后，通常只要重新开启无线调试并点「启动」。配对记录不在时再配对。长期不用可撤销应用授权并关闭无线调试。")
-    this.heading("Shizuku：遇到问题")
+    this.heading("Android HyperCar 常见问题")
     this.hint("系统里没有安卓「无线调试」：不要把鸿蒙调试、HiCar 或卓易通的普通设置当成替代入口。Pura X Max 的原生 HarmonyPlay 不走 Shizuku。")
     this.hint("搜不到配对：确认连接的是可信 Wi‑Fi、无线调试仍开启，而且 Shizuku 通知可显示；重新打开系统配对页面。")
     this.hint("显示已配对但没运行：回 Shizuku 点「启动」再看状态。服务运行但 HyperCar 未获授权：去 Shizuku 查看已授权应用，只授权正确应用。")
+    this.action('返回首页',()=>{this.go(0)},true,true)
   }
 
   build() {
@@ -492,14 +506,18 @@ struct Index {
         Text('HarmonyPlay Lab').fontSize(23).fontWeight(FontWeight.Bold).fontColor(ink).layoutWeight(1)
         Text('仅限安全停车时操作').fontColor(red).fontSize(12)
       }.padding({left:16,right:16,top:12}).width('100%')
-      Row() {
-        ForEach(tabs,(s:string,n:number)=>{
-          Text(s).fontSize(13).fontWeight(FontWeight.Medium).textAlign(TextAlign.Center).height(36)
-            .fontColor(this.tab===n?Color.White:ink).backgroundColor(this.tab===n?blue:Color.Transparent)
-            .borderRadius(12).layoutWeight(1).onClick(()=>{if(n===0)this.choose('');this.go(n)})
-        },(s:string)=>s+this.tab)
-      }.width('96%')
-      if(this.message) {
+      if(this.tab===6) {
+        this.action('返回首页',()=>{this.go(0)})
+      } else {
+        Row() {
+          ForEach(tabs,(s:string,n:number)=>{
+            Text(s).fontSize(13).fontWeight(FontWeight.Medium).textAlign(TextAlign.Center).height(36)
+              .fontColor(this.tab===n?Color.White:ink).backgroundColor(this.tab===n?blue:Color.Transparent)
+              .borderRadius(12).layoutWeight(1).onClick(()=>{if(n===0)this.choose('');this.go(n)})
+          },(s:string)=>s+this.tab)
+        }.width('96%')
+      }
+      if(this.message && this.tab!==6) {
         Text(this.message).fontSize(14).fontColor(blue).width('92%').onClick(()=>{this.message=''})
       }
       Scroll(this.scroller) {
