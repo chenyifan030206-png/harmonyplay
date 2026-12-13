@@ -18,10 +18,12 @@
 
 ## 可重现的下载样本
 
-从可信代码审查记录独立核对以下三项，再在参数页粘贴。信任根是用户确认的提交与摘要，应用不证明审核人身份。
+默认“获取最新已审核实验”先读取 [固定索引](https://github.com/chenyifan030206-png/harmonyplay/blob/0cf956a0f19d01d0e0ccdaf38896300df548d0f0/configs/experiments/index.json)，SHA-256 为 `947de8560b9b2e404c7ec5d66b615c5b2926aed40b2d513ade91ab0a56cbb211`。只选择本版目录中固定并匹配 0.1.1 的条目。此处“最新”限于该信任快照，后续新实验可使用高级模式，不能跟随未审核的分支变化。主机已从 GitHub Contents 回读索引与实验并核对两个散列。手机待验。
 
-- 提交 `3a7b48b0d28ef8b9cbd468d673b5fab30b24a40d`
-- 文件名 `parking`，对应 [原文件](https://github.com/chenyifan030206-png/harmonyplay/blob/3a7b48b0d28ef8b9cbd468d673b5fab30b24a40d/configs/experiments/parking.json)
-- SHA-256 `4cb87749cb3ba0913eff450c115592af89172d7373546a33bf5b8c7f09042e99`
+高级模式从可信审查记录独立核对以下三项，再在参数页粘贴。信任根是用户确认的提交与摘要，应用不证明审核人身份。
+
+- 提交 `59d83632139109bf1bc512b156a0322f3755662f`
+- 文件名 `parking`，对应 [原文件](https://github.com/chenyifan030206-png/harmonyplay/blob/59d83632139109bf1bc512b156a0322f3755662f/configs/experiments/parking.json)
+- SHA-256 `1ea6d362d0f6b21b632bcd6dbaf1da9d34b62279a5922aa773767d7b966fbd60`
 
 主机直连 raw.githubusercontent.com 多次被重置。改用 api.github.com 的 Contents API 并以 raw 媒体类型读取，已在主机核对上述 SHA-256。仅允许指定仓库的 configs/experiments 路径，固定 SHA，禁用重定向，不携带 PAT。按 UTF-8 内容校验（含末行换行），最多 8192 字节，手写校验对应 [Schema](../configs/schema/experiment.json)。只允许四项覆盖。新增协议、认证、权限、代码或动态库需要另审 HAP。样本从默认值改为等待 45 秒，最多重试一次。

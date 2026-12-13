@@ -1,5 +1,7 @@
 # 原生接口与权限矩阵
 
+0.1.1 新增 T01–T10 调用点，蓝牙 stateChange、已配对列表、独立 RFCOMM 服务、网络、沙箱、临时资产、Issue 读取和回读见 [手机自检](PHONE_SELF_TEST.md)。新增 Node-API 探针使用 napi_define_properties、napi_get_value_uint32、napi_create_uint32、napi_module_register，仅可选 arm64-v8a 变体，未形成 .so。Windows 主机对象文件不计为 NDK 编译。所有商业 SDK、模拟器及手机栏均保持原状态。
+
 工程目标 HarmonyOS 26.0.0，最低 6.1.1(24)，手机。版本沿用 DiPlay-Harmony 的工程版本组合，未用商业 SDK 核对。纯 ArkTS 无原生 ABI 产物，后续 NDK 目标 arm64-v8a。表中链接指向华为文档或 OpenHarmony 官方接口声明快照。后者并非 HarmonyOS 7 商业 SDK 的承诺。API 数字按对应声明版本标注，部分早期重载可能不同。
 
 [权限定义快照](https://github.com/openharmony/security_access_token/blob/17d88bfb36bea6c9370ba919ac41a22d16dd66b3/services/accesstokenmanager/permission_definitions.json) 中 S 表示 normal / system_grant，U 表示 normal / user_grant，省略 ohos.permission. 前缀。实际清单仅有 INTERNET、GET_NETWORK_INFO、GET_WIFI_INFO（预留 Wi-Fi 查询）和 ACCESS_BLUETOOTH。最后一项在前台向用户请求。无 Root、全局输入、媒体采集、读取真实蓝牙地址或持久后台权限。

@@ -57,9 +57,14 @@ class Lab {
   }
   authorize(allow:boolean=true):void {this.consent=allow;this.savePrefs()}
   saveConfig(apply:boolean):void {
-    if(apply) this.presets.apply(this.presets.draft)
-    else this.presets.draft=settings(this.presets.draft)
-    this.savePrefs()
+    const old=this.presets
+    const next=new Presets()
+    next.current=settings(old.current)
+    next.previous=settings(old.previous)
+    next.draft=settings(old.draft)
+    if(apply) next.apply(next.draft)
+    this.presets=next
+    try {this.savePrefs()} catch {this.presets=old;throw new Error('PERSIST')}
   }
   init(path:string,exit:number):void {
     if(this.dir) return
@@ -141,7 +146,7 @@ class Lab {
       const session=new Session(d,mono,()=>this.persist(i))
       this.active=session
       const probe=new Probe(target,ok,(s:string,a?:Observation)=>{
-        session.event(s,a?'API':'OBSERVE','RUNNING',a?.duration_ms || 0,a)
+        session.event(s,a?'API':'OBSERVE',a && s!=='OK' && s!=='CANCEL'?'FAIL':'RUNNING',a?.duration_ms || 0,a)
       },mono)
       if(type==='BMW_FIELD') await session.run(probe)
       else await session.run(new SelfTest(probe,d,ok,selected,this.dir))

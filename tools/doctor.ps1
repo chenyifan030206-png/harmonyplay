@@ -17,7 +17,7 @@ try {
   if($tools.sdk){$env:DEVECO_SDK_HOME=$tools.sdk}
   $manifest=@()
   if($tools.sdk){
-    foreach($file in Get-ChildItem "$($tools.sdk)\default" -Recurse -Filter '*package.json' -File |Where-Object Name -Match '^oh-uni-package.json$|^sdk-pkg.json$'){
+    foreach($file in Get-ChildItem "$($tools.sdk)\default" -Recurse -Filter '*.json' -File |Where-Object Name -Match '^oh-uni-package.json$|^sdk-pkg.json$'){
       $v=Get-Content $file.FullName -Raw|ConvertFrom-Json
       $manifest+=[pscustomobject]@{part=$v.name;version=$v.version;api=$v.apiVersion;release=$v.releaseType}
     }
@@ -33,7 +33,8 @@ try {
     paths=$tools
     studio=if($tools.studio){(Get-Item $tools.studio).VersionInfo.ProductVersion}else{'MISSING'}
     sdkComponents=$manifest
-    apiSupport=if($manifest.Count){'See component API versions and vendor target range'}else{'UNKNOWN'}
+    apiSupport=if($manifest.Count){@($manifest|Where-Object api|ForEach-Object api|Sort-Object -Unique)}else{'UNKNOWN'}
+    expectedVendorRange='4.0.0(10)..26.0.0 for release 26.0.0.865 only'
     hostNode=Get-ToolVersion $tools.hostNode '-v'
     buildNode=Get-ToolVersion $tools.node '-v'
     jdk=Get-ToolVersion $tools.java '-version'

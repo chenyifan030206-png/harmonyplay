@@ -1,12 +1,14 @@
 # 公开诊断与上传
 
+0.1.1 支持 SELF_TEST、BUILD_CAPABILITY 和 BMW_FIELD。上传页能预览将提交的完整标题和正文。授权前后若报告摘要变化，须重新预览。自检每次提交单独确认，其他测试的持续范围授权可在 GitHub 页撤销。撤销不删除历史 Issue，不撤销 GitHub 令牌。无自动上传。
+
 仓库 [chenyifan030206-png/harmonyplay](https://github.com/chenyifan030206-png/harmonyplay) 公开可读。应用不需要 GitHub 才能启动探测。**上传后内容公开，请先核对范围。**
 
 1. 在 [GitHub 个人令牌设置](https://github.com/settings/personal-access-tokens) 以具备本仓库权限的账号创建短期 Fine-grained PAT。仅选择目标仓库，授予 Issues 读写和基础 Metadata 只读。无须 Contents 写、Workflow 或管理权限。如果账号无法限定目标仓库，请使用离线导出。不要发送令牌给开发者。
 2. 在 GitHub 页输入后安全保存，解锁状态下使用系统 Asset Store，不回显或写入普通文件。读取检查只能验证该请求可读，不能证明写权限、有效期或授权范围。首次测试上传会真实创建公开 Issue。撤销时清除本机凭据并在 GitHub 设置中撤销。
 3. 在诊断页选择标签，再上传。首次确认范围，后续每次点击授权该次提交。应用按固定字段重建报告，再做敏感模式检测，不接受任意日志对象。只包含随机会话、车机档案、系统大版本/API、设备类别、构建、配置、时间、错误码、阶段、指标和预设标签。自由输入、真实设备标识、SSID、凭据、堆栈、抓包及媒体不进入报告。时间和配置仍可能关联到测试人员。谨慎授权。
 4. 首次提交冻结反馈和参数，生成摘要。完整导出为单个 JSON，events 是结构化数组。在线正文最多 40 KiB，优先失败、转换，最后观察事件，omitted_events 包含环形缓冲及在线裁剪。SHA-256 对 Markdown JSON 代码块内部的紧凑 UTF-8 文本计算，不含末尾换行。无 ZIP 附件。
-5. 使用 [GitHub Issues REST API](https://docs.github.com/en/rest/issues/issues#create-an-issue)，仅接受 201、预期仓库 URL、编号、标题及摘要匹配。GitHub 页可打开链接。每个 Session 一份 Issue，复测产生新 ID。
+5. 使用 [GitHub Issues REST API](https://docs.github.com/en/rest/issues/issues#create-an-issue)，POST 前落盘 UNKNOWN，收到 201 先标 CREATED。核对预期仓库 URL、Issue ID、编号、标题、会话和完整正文后，另发 GET 按编号回读，确认一致才记 CONFIRMED。请求前失败为 NOT_SENT，已知拒绝为 REJECTED。201 响应损坏或读取失败只允许查询，不盲目重发。GitHub 页可打开链接。每个 Session 一份 Issue，复测产生新 ID。
 
 ## 失败时
 

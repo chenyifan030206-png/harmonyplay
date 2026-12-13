@@ -132,12 +132,13 @@ export class Session {
     }
     d.events.push(e)
     if(d.events.length>d.config.log_limit) {
-      const i=d.events.findIndex((v:EventRow)=>v.event_type==='OBSERVE')
+      let i=d.events.findIndex((v:EventRow)=>v.event_type==='OBSERVE')
+      if(i<0) i=d.events.findIndex((v:EventRow)=>v.event_type==='API' && v.error_code==='OK')
       d.events.splice(i<0?0:i,1)
       d.dropped++
     }
-    if(type==='API') this.flush(false)
-    else if(type!=='OBSERVE' || important) this.flush(true)
+    if(type==='API' && safe!=='OK') this.flush(false)
+    else if((type!=='OBSERVE' && type!=='API') || important) this.flush(true)
     else if(++this.pending>=16) this.flush(false)
     else if(this.batchTimer===-1) this.batchTimer=setTimeout(()=>this.flush(false),750)
   }
@@ -204,7 +205,8 @@ export class Session {
           d.reason=s.error_code
           if(s.result!=='PASS') break
         } else {
-          if(d.reason==='BEGIN') d.reason='OK'
+          if(s.error_code==='AWAIT_CONFIRM' && !d.timeline.some((v:Step)=>v.result==='PASS') && d.reason==='BEGIN') d.reason='AWAIT_CONFIRM'
+          if(d.reason==='BEGIN' && s.result!=='SKIPPED') d.reason='OK'
           if(d.reason==='OK' && !['PASS','SKIPPED'].includes(s.result)) d.reason=s.error_code
         }
       }
@@ -217,7 +219,7 @@ export class Session {
       end.result='PASS'
       end.attempt=1
       end.error_code='CLOSED'
-      try { p.close() } catch { end.result='FAIL'; end.error_code='PLATFORM'; if(d.reason==='OK') d.reason='PLATFORM' }
+      try { p.close() } catch { end.result='FAIL'; end.error_code='BT_CLOSE'; if(d.reason==='OK') d.reason='BT_CLOSE' }
       end.end=new Date().toISOString()
       end.duration_ms=Math.max(0,this.clock()-t)
       this.event(end.error_code,'LEAVE',end.result,end.duration_ms)

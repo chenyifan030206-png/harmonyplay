@@ -249,7 +249,7 @@ struct Index {
     Flex({wrap:FlexWrap.Wrap}) {
       this.action('开始连接测试',()=>{this.start()},!this.running,true)
       this.action('停止测试',()=>{lab.stop('CANCEL')},this.running)
-      this.action('原样复测',()=>{this.start('REPEAT')},!this.running && this.item?.data.test_type==='BMW_FIELD')
+      this.action('原样复测',()=>{this.start('REPEAT')},!this.running && !!this.item?.data.ended && this.item?.data.test_type==='BMW_FIELD')
     }
   }
   @Builder
@@ -309,7 +309,7 @@ struct Index {
         }
         TextInput({text:this.newValue,placeholder:'仅修改 '+this.variable}).type(InputType.Number)
           .onChange((v:string)=>{this.newValue=v})
-        this.action('开始对照实验',()=>{this.start('COMPARE')},this.newValue.length>0)
+        this.action('开始对照实验',()=>{this.start('COMPARE')},this.newValue.length>0 && !!this.item?.data.ended)
         this.action('恢复为配置草稿',()=>{this.draft=settings(this.live().data.config);this.go(3)})
       }
       Text('最后通过  '+lastPass(this.item.data)+'    首个失败  '+failed(this.item.data)).fontColor(red)
