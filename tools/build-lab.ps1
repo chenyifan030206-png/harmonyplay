@@ -48,7 +48,8 @@ try {
   Remove-Item Env:Path,Env:ComSpec -ErrorAction SilentlyContinue
   $env:comspec="$env:SystemRoot\System32\cmd.exe"
   $env:PATH="$(Split-Path $tools.node);$(Split-Path $tools.java);$(Split-Path $tools.ohpm);$(Split-Path $tools.hvigor);$oldPath"
-  $src=Join-Path $run 'src'
+  $work=Join-Path $env:TEMP ('HarmonyPlay-'+[guid]::NewGuid().ToString('N').Substring(0,12))
+  $src=Join-Path $work 'src'
   if($Mode -eq 'Baseline'){
     if(!$Baseline){throw 'Provide -Baseline with a fresh official Empty Ability project directory'}
     $src=(Resolve-Path -LiteralPath $Baseline).Path
@@ -57,7 +58,9 @@ try {
   } else {
     git archive --format=zip "--output=$run/source.zip" $sha
     if($LASTEXITCODE){throw 'git archive failed'}
+    New-Item -ItemType Directory -Path $work|Out-Null
     Expand-Archive -LiteralPath "$run/source.zip" -DestinationPath $src
+    $src | Set-Content "$run/workspace.txt"
     $stamp|Set-Content "$src/entry/src/main/ets/Build.ts" -Encoding utf8NoBOM
     if($NativeProbe){
       if(!$tools.ndk){throw 'HarmonyOS NDK unavailable'}

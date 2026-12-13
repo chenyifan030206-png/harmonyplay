@@ -1,8 +1,8 @@
 param([Parameter(Mandatory)][string]$Source)
 $ErrorActionPreference='Stop'
-$root=(Resolve-Path "$PSScriptRoot/../dist").Path+[IO.Path]::DirectorySeparatorChar
+$root=(Resolve-Path $env:TEMP).Path.TrimEnd('\')+[IO.Path]::DirectorySeparatorChar
 $Source=(Resolve-Path $Source).Path
-if(!$Source.StartsWith($root) -or (Split-Path $Source -Leaf) -ne 'src'){throw 'Only isolated build trees supported'}
+if(!$Source.StartsWith($root) -or $Source.Substring($root.Length) -notmatch '^HarmonyPlay-[a-f0-9]{12}\\src$'){throw 'Only isolated build trees supported'}
 $profile=Get-Content "$Source/entry/build-profile.json5" -Raw|ConvertFrom-Json
 $profile|Add-Member -NotePropertyName buildOption -NotePropertyValue @{
   externalNativeOptions=@{path='./src/main/cpp/CMakeLists.txt';abiFilters=@('arm64-v8a');arguments='';cppFlags=''}
