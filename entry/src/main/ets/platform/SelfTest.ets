@@ -79,7 +79,8 @@ export class SelfTest implements Port {
           const found=await router.refresh()
           if(signal.stopped) return 'CANCEL'
           if(!found.includes('VALIDATED')) return 'NET_OFFLINE'
-          const response=await router.fetch('https://api.github.com/repos/'+REPO,{'User-Agent':'HarmonyPlay-Lab'})
+          const headers:Record<string,string>={'User-Agent':'HarmonyPlay-Lab'}
+          const response=await router.fetch('https://api.github.com/repos/'+REPO,headers)
           return response.status===200?'OK':'NET_OFFLINE'
         }
         case 'T06':sandbox(this.dir);break
