@@ -39,7 +39,7 @@
 
 ### Rust 可行性门槛
 
-[华为 ABI 文档](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/ohos-abi/) 的 arm64-v8a 是工程 ABI 选择。[Rust 目标说明](https://doc.rust-lang.org/stable/rustc/platform-support/openharmony.html) 的 aarch64-unknown-linux-ohos 是编译目标。后者不提供商业 HarmonyOS SDK，也不能证明可以直接使用其系统库。当前没有取得 Rust 交叉编译、动态链接与真机加载三者同时通过的证据。先验证最小 C++ 模块，暂不把 Rust 设为构建依赖。
+[华为 ABI 文档](https://developer.huawei.com/consumer/en/doc/harmonyos-guides/ohos-abi/) 的 arm64-v8a 是工程 ABI 选择。[Rust 目标说明](https://doc.rust-lang.org/stable/rustc/platform-support/openharmony.html) 的 aarch64-unknown-linux-ohos 是编译目标。后者不提供商业 HarmonyOS SDK，也不能证明可以直接使用其系统库。当前没有取得 Rust 交叉编译、动态链接与真机加载三者同时通过的证据。最小 C++ 模块已通过商业 NDK 构建及 [包内 ABI 核验](BUILD_RECOVERY.md)，待真机运行 T01。暂不把 Rust 设为构建依赖。
 
 - 在本地记录官方 NDK 版本、build/cmake/ohos.toolchain.cmake、Clang、sysroot、链接器、CMake、Ninja 及生成器实际参数。在临时构建进程内做 `rustc -vV`、`cargo -V`、`rustup target list --installed`。无相应 target 或编译环境时停止 Rust 试验。
 - 从成功的官方 C++ 详细构建日志核对目标三元组、sysroot、运行库和 ABI。将目标专用链接器配置在临时独立 crate 中，先构建不含外部依赖、只暴露定长整数函数的 staticlib，再由相同官方工具链链接进 N-API 桥。不要使用 Android NDK、JNI、全局 PATH 覆盖或复制 Android .so。

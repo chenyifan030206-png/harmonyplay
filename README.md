@@ -1,6 +1,6 @@
 # HarmonyPlay 0.1.1 Lab
 
-**BUILD_BLOCKED · G0 通过，尚无可安装 HAP。** 原生 HarmonyOS 手机应用，面向 BMW iDrive 8.5 / MGU 的停车诊断。当前代码可供审查，未经过鸿蒙编译、真机或宝马实测。无 APK、转换盒、Root 或车机改装依赖。
+**LAB_BUILD_READY · 已生成未签名 HAP。** 原生 HarmonyOS 手机应用，面向 BMW iDrive 8.5 / MGU 的停车诊断。官方 Empty Ability、标准版及 arm64-v8a 探针版均已通过商业 SDK 编译。还需合法调试签名、手机自检和实车验证。无 APK、转换盒、Root 或车机改装依赖。
 
 ## 本轮范围
 
@@ -22,4 +22,4 @@
 |测试免编译配置|[参数、回滚及固定样本](docs/CONFIG.md)|
 |上传、去重和隐私|[GitHub 设置](docs/GITHUB.md)|
 
-主机测试使用 Node 24，在根目录执行 `node --import ./tests/load.mjs --test tests/host.mjs tests/platform.mjs tests/recovery.mjs tests/config.mjs`。在 DevEco 打开前先于干净的 Git 工作区执行 `pwsh -File tools/build.ps1 -PrepareOnly` 生成构建信息。禁止提交本地签名配置、凭据、车辆材料或私人日志。仅在安全停车状态操作。
+主机测试使用 Node 24，在根目录执行 `node --import ./tests/load.mjs --test tests/host.mjs tests/platform.mjs tests/recovery.mjs tests/config.mjs`。在干净的 Git 工作区运行 `pwsh -File tools/build-lab.ps1 -Mode Unsigned`，从运行目录 workspace.txt 找到带提交号的独立工程供 DevEco 打开。禁止提交本地签名配置、凭据、车辆材料或私人日志。仅在安全停车状态操作。

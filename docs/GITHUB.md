@@ -1,6 +1,6 @@
 # 公开诊断与上传
 
-0.1.1 支持 SELF_TEST、BUILD_CAPABILITY 和 BMW_FIELD。上传页能预览将提交的完整标题和正文。授权前后若报告摘要变化，须重新预览。自检每次提交单独确认，其他测试的持续范围授权可在 GitHub 页撤销。撤销不删除历史 Issue，不撤销 GitHub 令牌。无自动上传。
+0.1.1 支持 SELF_TEST、BUILD_CAPABILITY 和 BMW_FIELD。上传页能预览将提交的完整标题和正文。授权前后若报告摘要变化，须重新预览。自检每次提交单独确认，其他测试的持续范围授权可在 GitHub 页撤销。如果保存撤销失败，本次进程立即停用，界面提示检查存储并重试，重启前应确认已保存。撤销不删除历史 Issue，不撤销 GitHub 令牌。无自动上传。
 
 仓库 [chenyifan030206-png/harmonyplay](https://github.com/chenyifan030206-png/harmonyplay) 公开可读。应用不需要 GitHub 才能启动探测。**上传后内容公开，请先核对范围。**
 

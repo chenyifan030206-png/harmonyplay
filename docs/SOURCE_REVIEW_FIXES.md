@@ -21,6 +21,10 @@ node --import ./tests/load.mjs tests/persistence.mjs
 
 Windows 合成压力实验在当前工作盘上用 Node 执行同步 JSON 写入、fsync 和重命名。1601 个事件、103 次写入均完成，单次 P50 为 56.255 ms、P95 为 89.960 ms、最大 156.955 ms。重读末次快照模拟恢复得到 INTERRUPTED。此为单次主机样本，不能推断手机写入成功率、系统杀进程行为或帧率。若手机 P95 超出 UI 帧预算，优先把文件写入交给串行后台任务，在关键阶段等待持久化确认，保持会话与序号有序。
 
+## 商业编译与存储容错
+
+官方 ArkTS 编译器拒绝 T05 未声明类型的 HTTP 头部对象。现显式使用 Record<string, string>，保留原请求语义并开启模板的严格路径检查。启动时如沙箱目录或历史读取异常，显示警告并停用持续授权。保存授权失败时本次进程也不沿用授权。撤销持久化失败会提示用户重试。故障注入及重新启动后的表现仍需手机核实。
+
 ## P1 边界
 
-native/probe 使用只含 uint32 的 hp_probe_v1 和 N-API 导出，不含协议数据。隔离注入脚本仅处理 dist 的 src 副本。实际用已有 Clang 19.0.1 以 x86_64-windows-msvc 目标只编译 probe.cpp 并通过静态断言。此编译器来自本机其他开发工具，未用于生成 HarmonyOS 文件。现有 Rust 1.95 工具链列出 aarch64-unknown-linux-ohos，但本机 rustlib 仅见 Windows 和 Android 目标，鸿蒙标准库、NDK sysroot、链接器与 ABI 均未通过。下一步使用官方配套环境构建 -NativeProbe，检查 .so 与 arm64-v8a，再在合法安装的手机运行 T01。
+仅在临时工作副本注入 native/probe，标准版无该库。官方 NDK 已将 hp_probe_v1 和 N-API 桥编译、链接和打包。传参检查拒绝越界、分数和多余参数，T01 测试固定整数、负数拒绝和再次调用。静态检查与运行时验证分开，见 [构建证据](BUILD_RECOVERY.md)。现有 Rust 1.95 工具链列出 aarch64-unknown-linux-ohos，未找到已安装的对应 rustlib，尚未交叉编译 Rust。
