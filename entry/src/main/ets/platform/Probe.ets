@@ -92,7 +92,9 @@ export class Probe implements Port {
         if(!this.target) return 'NO_TARGET'
         return bt.getPairedDevices().includes(this.target)?'OK':'UNPAIRED'
       case 'RFCOMM': return this.listen(signal)
-      case 'AUTH': return 'AUTH_UNAVAILABLE'
+      case 'AUTH':
+        if(this.peer<0 || !spp.isConnected(this.peer)) return 'BT_DISCONNECTED'
+        return 'AUTH_UNAVAILABLE'
       default: return 'UNSUPPORTED'
     }
   }

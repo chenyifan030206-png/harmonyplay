@@ -11,4 +11,3 @@ export default class EntryAbility extends UIAbility {
   onBackground():void {lab.foreground=false;lab.stop('BACKGROUND')}
   async onDestroy():Promise<void> {lab.stop('APP_EXIT')}
 }
-

@@ -1,4 +1,4 @@
-import { Hash, Settings, settings, VERSION, VEHICLE } from '../config/Config'
+import { Hash, Settings, settings } from '../config/Config'
 import { Step, stages, Stop, Port, errors, resultFor, exitCode } from '../connection/BMW'
 
 export const tags:string[] = ['搜索不到车辆','蓝牙无法配对','蓝牙连接后断开','Wi-Fi 无法连接','车机未出现 CarPlay',
@@ -172,5 +172,3 @@ export class Session {
     }
   }
 }
-export const appVersion=VERSION
-export const vehicle=VEHICLE

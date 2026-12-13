@@ -31,7 +31,7 @@ export class Queue {
     this.busy=true
     try {
       scan(j.snapshot.issue.title+j.snapshot.issue.body)
-      j.attempts++
+      if(j.attempts<6) j.attempts++
       j.status='CHECKING'
       j.next=now+Math.min(300000,5000*Math.pow(2,j.attempts-1))
       persist()

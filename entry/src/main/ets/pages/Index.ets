@@ -52,6 +52,7 @@ struct Index {
   private ctx():common.UIAbilityContext {return this.getUIContext().getHostContext() as common.UIAbilityContext}
   aboutToAppear():void {
     this.message=lab.recovered?'发现上次异常中断，请在历史中查看并决定是否上传':lab.warning
+    this.draft=settings(lab.presets.draft)
     this.sync()
     this.refreshNet()
     this.timer=setInterval(()=>{
@@ -317,6 +318,7 @@ struct Index {
     this.action('获取并校验',()=>{this.fetchConfig()})
     this.heading('当前 → 草稿')
     this.hint(diff(lab.presets.current,this.draft))
+    this.hint('当前已应用  '+this.profile)
     Flex({wrap:FlexWrap.Wrap}) {
       this.action('保存草稿',()=>{this.apply(false)})
       this.action('确认应用',()=>{this.apply(true)},!this.running,true)
@@ -393,6 +395,6 @@ struct Index {
           else {this.accountPage()}
         }.alignItems(HorizontalAlign.Start).padding({left:16,right:16,bottom:36}).width('100%')
       }.layoutWeight(1).width('100%')
-    }.width('100%').height('100%').backgroundColor('#F2F5F9').expandSafeArea([],[])
+    }.width('100%').height('100%').backgroundColor('#F2F5F9')
   }
 }
