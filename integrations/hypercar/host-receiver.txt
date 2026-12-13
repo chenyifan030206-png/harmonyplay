@@ -1,0 +1,1 @@
+6 screen layouts; 30 reference points; 24 out-of-content probes; all lossless software frames verified.

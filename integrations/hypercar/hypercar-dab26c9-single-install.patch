@@ -1,0 +1,204 @@
+diff --git a/app/src/main/java/io/github/hypercar/core/CarWithHevcTranscoder.kt b/app/src/main/java/io/github/hypercar/core/CarWithHevcTranscoder.kt
+index 9dd963e..ae4dbe9 100644
+--- a/app/src/main/java/io/github/hypercar/core/CarWithHevcTranscoder.kt
++++ b/app/src/main/java/io/github/hypercar/core/CarWithHevcTranscoder.kt
+@@ -9,7 +9,6 @@ import io.github.hypercar.settings.HardwareVideoSupport
+ import io.github.hypercar.settings.VideoHardwareCapabilities
+ import java.io.IOException
+ import java.nio.ByteBuffer
+-import java.nio.ByteOrder
+ import java.util.ArrayDeque
+ import java.util.concurrent.atomic.AtomicReference
+ import java.util.concurrent.atomic.AtomicBoolean
+@@ -428,16 +427,19 @@ class CarWithHevcTranscoder private constructor(private val inputHevc: Boolean)
+                             val buffer = checkNotNull(enc.getOutputBuffer(index)).duplicate()
+                             require(info.offset >= 0 && info.size <= 8 * 1024 * 1024 && info.offset.toLong() + info.size <= buffer.capacity())
+                             buffer.position(info.offset); buffer.limit(info.offset + info.size)
+-                            val data = ByteArray(info.size).also { buffer.get(it) }
+-                            if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) configuration = data
+-                            else {
+-                                val config = if (info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0) configuration else byteArrayOf()
++                            if (info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0) {
++                                // Configuration outlives the codec buffer; retain this copy only.
++                                configuration = ByteArray(info.size).also { buffer.get(it) }
++                            } else {
++                                val keyFrame = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                                 val rect = synchronized(renderedContent) { renderedContent.remove(info.presentationTimeUs) }
+-                                return ByteBuffer.allocate(24 + config.size + data.size).order(ByteOrder.LITTLE_ENDIAN)
+-                                    .putLong(info.presentationTimeUs)
+-                                    .putInt(rect?.x ?: 0).putInt(rect?.y ?: 0)
+-                                    .putInt(rect?.width ?: 0).putInt(rect?.height ?: 0)
+-                                    .put(config).put(data).array()
++                                // Copy this access unit directly into the existing JNI packet layout.
++                                // The codec buffer is still held until this synchronous copy returns.
++                                return EncodedPicturePacket.pack(
++                                    info.presentationTimeUs,
++                                    rect?.x ?: 0, rect?.y ?: 0, rect?.width ?: 0, rect?.height ?: 0,
++                                    configuration, keyFrame, buffer,
++                                )
+                             }
+                         }
+                     } finally { enc.releaseOutputBuffer(index, false) }
+diff --git a/app/src/main/java/io/github/hypercar/core/EncodedPicturePacket.java b/app/src/main/java/io/github/hypercar/core/EncodedPicturePacket.java
+new file mode 100644
+index 0000000..a86064a
+--- /dev/null
++++ b/app/src/main/java/io/github/hypercar/core/EncodedPicturePacket.java
+@@ -0,0 +1,22 @@
++// SPDX-License-Identifier: GPL-3.0-only
++package io.github.hypercar.core;
++
++import java.nio.ByteBuffer;
++import java.nio.ByteOrder;
++
++/** Existing JNI header (LE PTS, x, y, width, height), optional codec config, then one encoded access unit. */
++final class EncodedPicturePacket {
++    private EncodedPicturePacket() {}
++
++    // The supplied view belongs to the caller and is consumed synchronously. It is never retained.
++    static byte[] pack(long pts, int x, int y, int width, int height,
++                       byte[] configuration, boolean prependConfiguration, ByteBuffer picture) {
++        int configSize = prependConfiguration ? configuration.length : 0;
++        int size = Math.addExact(24, Math.addExact(configSize, picture.remaining()));
++        ByteBuffer packet = ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN);
++        packet.putLong(pts).putInt(x).putInt(y).putInt(width).putInt(height);
++        if (prependConfiguration) packet.put(configuration);
++        packet.put(picture);
++        return packet.array();
++    }
++}
+diff --git a/app/src/main/java/io/github/hypercar/session/StartupReadiness.kt b/app/src/main/java/io/github/hypercar/session/StartupReadiness.kt
+index ea46bb6..80fe61d 100644
+--- a/app/src/main/java/io/github/hypercar/session/StartupReadiness.kt
++++ b/app/src/main/java/io/github/hypercar/session/StartupReadiness.kt
+@@ -11,7 +11,16 @@ data class StartupReadiness(
+     val carWithInstalled: Boolean = false,
+     val overlayAllowed: Boolean = false,
+     val carPlusInstalled: Boolean = false,
++    val systemCarLifeDetected: Boolean = false,
+ ) {
++    // Offer an existing phone source, never grant permissions or change the source automatically.
++    internal val preinstalledProjectionSource: String?
++        get() = if (shizukuReady || source != null && source != "car_ui") null else when {
++            carWithSourceProvider != null -> "carwith"
++            systemCarLifeDetected -> "system_carlife"
++            else -> null
++        }
++
+     val carWithSourceProvider: CarWithSourceProvider?
+         get() = CarWithSourceProvider.detect(carWithInstalled, carPlusInstalled)
+ 
+diff --git a/app/src/main/java/io/github/hypercar/session/StartupRequirements.kt b/app/src/main/java/io/github/hypercar/session/StartupRequirements.kt
+index da64b88..655cbb1 100644
+--- a/app/src/main/java/io/github/hypercar/session/StartupRequirements.kt
++++ b/app/src/main/java/io/github/hypercar/session/StartupRequirements.kt
+@@ -80,5 +80,6 @@ object StartupRequirements {
+         carWithInstalled = canLaunchCarWith(context, CarWithSourceProvider.Xiaomi),
+         overlayAllowed = AppPermissions.hasOverlay(context),
+         carPlusInstalled = canLaunchCarWith(context, CarWithSourceProvider.Oppo),
++        systemCarLifeDetected = systemCarLifePackage(context) != null,
+     )
+ }
+diff --git a/app/src/main/java/io/github/hypercar/ui/screens/SettingsScreen.kt b/app/src/main/java/io/github/hypercar/ui/screens/SettingsScreen.kt
+index 316d51c..85f34c0 100644
+--- a/app/src/main/java/io/github/hypercar/ui/screens/SettingsScreen.kt
++++ b/app/src/main/java/io/github/hypercar/ui/screens/SettingsScreen.kt
+@@ -1440,21 +1440,36 @@ fun CarSourceSection(
+     val shizukuReadyForSwitches = shizukuState == ShizukuState.Ready
+     val scope = rememberCoroutineScope()
+     val connectedNow by androidx.compose.runtime.rememberUpdatedState(connected)
+-    fun selectSource(source: String) = scope.launch {
++    fun selectSource(source: String, requireDetectedSource: Boolean = false) = scope.launch {
+         if (connectedNow || source == "car_ui" && !ShizukuTools.verifyReady()) return@launch
+         if (connectedNow || HyperCarRepo.hasCurrentSession || current != SettingsStore.carSource.takeIf { SettingsStore.carSourceSelected } ||
+             source == "car_ui" && !ShizukuTools.isReady) return@launch
+         if (source == "carwith" && StartupRequirements.carWithSourceProvider(ctx) == null) return@launch
++        if (requireDetectedSource && source == "system_carlife" &&
++            StartupRequirements.systemCarLifePackage(ctx) == null) return@launch
+         if (source != current) HyperCarRepo.clearVideoAssessment()
+         SettingsStore.carSource = source
+         io.github.hypercar.settings.SettingsRevision.bump()
+         HyperCarRepo.log("STARTUP: 画面来源=$source，重新检查启动条件")
+         onRefreshSetup()
+     }
++    @Composable
++    fun PreinstalledSourceShortcut() {
++        if (connected) return
++        val source = startup.preinstalledProjectionSource ?: return
++        val label = if (source == "carwith") carWithLabel ?: return else "CarLife+"
++        CapsuleButton(
++            stringResource(R.string.phone_try_preinstalled_source, label),
++            onClick = { selectSource(source, requireDetectedSource = true) },
++            modifier = Modifier.fillMaxWidth(),
++            filled = false,
++        )
++    }
+     if (compact) {
+         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+             SectionLabel(text = title)
+             GlassPanel(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
++                PreinstalledSourceShortcut()
+                 AdaptiveChoiceGroup(
+                     options = buildList {
+                         add("car_ui" to stringResource(R.string.phone_hypercar_interface))
+@@ -1501,6 +1516,7 @@ fun CarSourceSection(
+                 Text(stringResource(R.string.phone_disconnect_to_change_source), color = AmberWarning,
+                     style = MaterialTheme.typography.bodySmall)
+             }
++            PreinstalledSourceShortcut()
+             Text(stringResource(R.string.phone_hypercar_head_unit_interface), color = TextPrimary, style = MaterialTheme.typography.titleSmall)
+             Text(if (compact) stringResource(R.string.phone_hypercar_source_summary)
+                 else stringResource(R.string.phone_hypercar_source_details),
+diff --git a/app/src/main/res/values-b+zh+Hans/phone_strings.xml b/app/src/main/res/values-b+zh+Hans/phone_strings.xml
+index cc16abb..3346c00 100644
+--- a/app/src/main/res/values-b+zh+Hans/phone_strings.xml
++++ b/app/src/main/res/values-b+zh+Hans/phone_strings.xml
+@@ -361,6 +361,7 @@
+     <string name="phone_days_ago">"%1$s 天前"</string>
+     <string name="phone_head_unit_profile">"车机档案"</string>
+     <string name="phone_disconnect_to_change_profile">"断开连接后可切换车机档案"</string>
++    <string name="phone_try_preinstalled_source">"用手机已有的 %1$s 试投屏（基础投屏无需 Shizuku）"</string>
+     <string name="phone_2_choose_the_projection_source">"2. 选择车机画面来源"</string>
+     <string name="phone_hypercar_interface">"自绘界面"</string>
+     <string name="phone_disconnect_to_switch_projection_sources">"断开连接后可切换画面来源。"</string>
+diff --git a/app/src/main/res/values/phone_strings.xml b/app/src/main/res/values/phone_strings.xml
+index 184fc93..944a3bc 100644
+--- a/app/src/main/res/values/phone_strings.xml
++++ b/app/src/main/res/values/phone_strings.xml
+@@ -361,6 +361,7 @@
+     <string name="phone_days_ago">"%1$s d ago"</string>
+     <string name="phone_head_unit_profile">"Head unit profile"</string>
+     <string name="phone_disconnect_to_change_profile">"Disconnect to switch head unit profiles"</string>
++    <string name="phone_try_preinstalled_source">"Try existing %1$s for basic projection"</string>
+     <string name="phone_2_choose_the_projection_source">"2. Choose the projection source"</string>
+     <string name="phone_hypercar_interface">"HyperCar interface"</string>
+     <string name="phone_disconnect_to_switch_projection_sources">"Disconnect to switch projection sources."</string>
+diff --git a/app/src/test/java/io/github/hypercar/session/StartupReadinessTest.kt b/app/src/test/java/io/github/hypercar/session/StartupReadinessTest.kt
+index 102e3a5..50ce3ad 100644
+--- a/app/src/test/java/io/github/hypercar/session/StartupReadinessTest.kt
++++ b/app/src/test/java/io/github/hypercar/session/StartupReadinessTest.kt
+@@ -74,6 +74,24 @@ class StartupReadinessTest {
+         assertNull(xiaomi.copy(carWithInstalled = false, carPlusInstalled = false).carWithSourceProvider)
+     }
+ 
++    @Test fun preinstalledShortcutAppearsOnlyForADetectedSource() {
++        val blocked = ready.copy(source = "car_ui", shizukuReady = false)
++        assertNull(blocked.preinstalledProjectionSource)
++        assertEquals("system_carlife", blocked.copy(systemCarLifeDetected = true).preinstalledProjectionSource)
++        assertEquals("carwith", blocked.copy(carPlusInstalled = true).preinstalledProjectionSource)
++        assertEquals("carwith", blocked.copy(carWithInstalled = true, systemCarLifeDetected = true).preinstalledProjectionSource)
++        assertEquals("system_carlife", blocked.copy(source = null, systemCarLifeDetected = true).preinstalledProjectionSource)
++        assertFalse(blocked.copy(systemCarLifeDetected = true).manualReady)
++    }
++
++    @Test fun preinstalledShortcutNeverOverridesConfiguredCandidatesOrShizuku() {
++        val fallback = ready.copy(systemCarLifeDetected = true, carWithInstalled = true)
++        assertNull(fallback.preinstalledProjectionSource)
++        for (source in listOf("system_carlife", "carwith", "unknown")) {
++            assertNull(fallback.copy(source = source, shizukuReady = false).preinstalledProjectionSource)
++        }
++    }
++
+     @Test fun systemCarLifeDoesNotRequireXiaomiPackageOrShizuku() {
+         val system=ready.copy(source="system_carlife",shizukuReady=false,carWithInstalled=false)
+         assertTrue(system.manualReady)

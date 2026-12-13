@@ -1,0 +1,7 @@
+name,screen_w,screen_h,safe_x,safe_y,safe_w,safe_h,source_w,source_h,content_x,content_y,content_w,content_h
+wide_16_9,1280,720,0,0,1280,720,1280,720,0,0,1280,720
+ultrawide,1920,720,0,0,1920,720,1280,720,320,0,1280,720
+wide_asymmetric_inset,1920,864,13,6,1861,834,1920,1080,202,6,1482,834
+compact_4_3,1024,768,0,0,1024,768,1280,720,0,96,1024,576
+portrait,720,1280,12,39,696,1190,1080,1920,25,39,669,1190
+ultrawide_portrait_input,1920,720,20,16,1880,688,1080,1920,766,16,387,688
