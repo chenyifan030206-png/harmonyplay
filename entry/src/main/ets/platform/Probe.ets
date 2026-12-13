@@ -1,8 +1,9 @@
+import { BusinessError } from '@kit.BasicServicesKit'
 import access from '@ohos.bluetooth.access'
 import bt from '@ohos.bluetooth.connection'
 import spp from '@ohos.bluetooth.socket'
 import { abilityAccessCtrl, common } from '@kit.AbilityKit'
-import { BMW_ID85, Port, Stop } from '../connection/BMW'
+import { BMW_ID85, Port, Stop, Observation } from '../connection/BMW'
 import { router } from './Router'
 
 export async function permission(ctx:common.UIAbilityContext):Promise<boolean> {
@@ -52,23 +53,51 @@ export class Devices {
 }
 export const devices=new Devices()
 
-function closeServer(fd:number):void {
-  try {spp.sppCloseServerSocket(fd)} catch {}
-}
-function closePeer(fd:number):void {
-  try {spp.sppCloseClientSocket(fd)} catch {}
+function numeric(err:BusinessError):number {
+  return err && Number.isSafeInteger(err.code)?err.code:0
 }
 export class Probe implements Port {
   private target:string
   private peer:number=-1
-  private emit:(s:string)=>void
+  private emit:(s:string,detail?:Observation)=>void
   private poll:number=-1
   private closed:boolean=false
   private authorized:boolean
-  constructor(id:string,authorized:boolean,emit:(s:string)=>void) {
+  private now:()=>number
+  private releaseError:boolean=false
+  private watching:boolean=false
+  private pending:((s:string)=>void)|undefined=undefined
+  private changed=(state:access.BluetoothState):void=>{
+    if(state!==access.BluetoothState.STATE_ON && !this.closed) {
+      this.trace('stateChange',this.now(),0,true,'UNKNOWN','BT_OFF')
+      this.pending?.('BT_OFF')
+    }
+  }
+  constructor(id:string,authorized:boolean,emit:(s:string,detail?:Observation)=>void,now:()=>number=()=>Date.now()) {
     this.target=id
     this.authorized=authorized
     this.emit=emit
+    this.now=now
+  }
+  private trace(op:string,start:number,code:number=0,callback:boolean=false,peer:string='UNKNOWN',reason:string='OK'):string {
+    const detail:Observation={operation:op,numeric_code:code,callback:callback,peer:peer,
+      duration_ms:Math.max(0,this.now()-start),permission:this.authorized,retry:0}
+    this.emit(reason,detail)
+    return reason
+  }
+  private release(fd:number,server:boolean):boolean {
+    const t=this.now()
+    const op=server?'sppCloseServerSocket':'sppCloseClientSocket'
+    try {
+      if(server) spp.sppCloseServerSocket(fd)
+      else spp.sppCloseClientSocket(fd)
+    } catch(err) {
+      this.releaseError=true
+      this.trace(op,t,numeric(err as BusinessError),false,'UNKNOWN','BT_CLOSE')
+      return false
+    }
+    this.trace(op,t)
+    return true
   }
   private async observe():Promise<void> {
     try {
@@ -77,58 +106,105 @@ export class Probe implements Port {
     } catch {if(!this.closed) this.emit('NET_UNKNOWN')}
   }
   async execute(stage:string,signal:Stop):Promise<string> {
-    switch(stage) {
-      case 'INIT':
-        devices.stop()
-        this.observe()
-        this.poll=setInterval(()=>this.observe(),4000)
-        return 'OK'
-      case 'CAPABILITY':
-        if(!this.authorized) return 'NO_PERMISSION'
-        if(access.getState()!==access.BluetoothState.STATE_ON) return 'BT_OFF'
-        this.emit('BT_READY')
-        return 'OK'
-      case 'BT_PAIR':
-        if(!this.target) return 'NO_TARGET'
-        return bt.getPairedDevices().includes(this.target)?'OK':'UNPAIRED'
-      case 'RFCOMM': return this.listen(signal)
-      case 'AUTH':
-        if(this.peer<0 || !spp.isConnected(this.peer)) return 'BT_DISCONNECTED'
-        return 'AUTH_UNAVAILABLE'
-      default: return 'UNSUPPORTED'
-    }
+    const t=this.now()
+    let op='getState'
+    try {
+      switch(stage) {
+        case 'INIT':
+          devices.stop()
+          this.observe()
+          this.poll=setInterval(()=>this.observe(),4000)
+          return 'OK'
+        case 'CAPABILITY':
+          if(!this.authorized) return this.trace('requestPermissionsFromUser',t,0,false,'UNKNOWN','NO_PERMISSION')
+          if(access.getState()!==access.BluetoothState.STATE_ON) return this.trace(op,t,0,false,'UNKNOWN','BT_OFF')
+          this.trace(op,t)
+          op='stateChange'
+          access.on('stateChange',this.changed)
+          this.watching=true
+          return 'OK'
+        case 'BT_PAIR':
+          if(!this.target) return 'NO_TARGET'
+          op='getPairedDevices'
+          return this.trace(op,t,0,false,'UNKNOWN',bt.getPairedDevices().includes(this.target)?'OK':'UNPAIRED')
+        case 'RFCOMM': return this.listen(signal)
+        case 'AUTH':
+          op='isConnected'
+          if(this.peer<0 || !spp.isConnected(this.peer)) return this.trace(op,t,0,false,'UNKNOWN','BT_DISCONNECTED')
+          this.trace(op,t)
+          return 'AUTH_NOT_IMPLEMENTED'
+        default: return 'UNSUPPORTED'
+      }
+    } catch(err) {return this.trace(op,t,numeric(err as BusinessError),false,'UNKNOWN','BT_QUERY')}
   }
-  private listen(signal:Stop):Promise<string> {
+  listen(signal:Stop,localOnly:boolean=false):Promise<string> {
+    if(this.releaseError) return Promise.resolve('BT_CLOSE')
+    if(this.pending || this.peer>=0 || this.closed) return Promise.resolve('BUSY')
     return new Promise<string>((resolve)=>{
       let server=-1
+      let done=false
+      let op='sppListen'
+      let start=this.now()
+      const finish=(reason:string):void=>{
+        if(done) return
+        done=true
+        this.pending=undefined
+        if(server>=0 && !this.release(server,true)) reason='BT_CLOSE'
+        server=-1
+        resolve(reason)
+      }
+      this.pending=finish
       signal.onStop(()=>{
-        if(server>=0) closeServer(server)
-        resolve('CANCEL')
+        if(!done) this.trace(op,start,0,false,'UNKNOWN','CANCEL')
+        finish('CANCEL')
       })
-      spp.sppListen('HarmonyPlay Lab',{uuid:BMW_ID85.uuid,secure:true,type:spp.SppType.SPP_RFCOMM},(err,fd)=>{
-        if(err) {resolve('BT_FAILED');return}
-        if(signal.stopped) {closeServer(fd);return}
-        server=fd
-        this.emit('WAIT_INVITE')
-        try {
-          spp.sppAccept(fd,(error,client)=>{
-            if(error) {resolve('BT_FAILED');return}
-            if(signal.stopped) {closePeer(client);return}
-            try {
-              if(spp.getDeviceId(client)!==this.target) {closePeer(client);resolve('PEER_MISMATCH');return}
-              this.peer=client
-              resolve('OK')
-            } catch { closePeer(client);resolve('BT_FAILED') }
-          })
-        } catch {resolve('BT_FAILED')}
-      })
+      if(done) return
+      const uuid=localOnly?'a352fcd9-6700-4430-a978-3e59a0d48ebf':BMW_ID85.uuid
+      try {
+        spp.sppListen('HarmonyPlay Lab',{uuid:uuid,secure:true,type:spp.SppType.SPP_RFCOMM},(err,fd)=>{
+          if(done) {if(!err) this.release(fd,true);return}
+          if(err) {finish(this.trace(op,start,numeric(err),true,'UNKNOWN','BT_LISTEN'));return}
+          server=fd
+          this.trace(op,start,0,true)
+          if(localOnly) {finish('OK');return}
+          this.emit('WAIT_INVITE')
+          op='sppAccept'
+          start=this.now()
+          try {
+            spp.sppAccept(fd,(error,client)=>{
+              if(done) {if(!error) this.release(client,false);return}
+              if(error) {finish(this.trace(op,start,numeric(error),true,'UNKNOWN','BT_ACCEPT'));return}
+              this.trace(op,start,0,true)
+              const t=this.now()
+              try {
+                if(spp.getDeviceId(client)!==this.target) {
+                  this.release(client,false)
+                  finish(this.trace('getDeviceId',t,0,false,'MISMATCH','PEER_MISMATCH'))
+                  return
+                }
+                this.peer=client
+                finish(this.trace('getDeviceId',t,0,false,'MATCH'))
+              } catch(e) {
+                this.release(client,false)
+                finish(this.trace('getDeviceId',t,numeric(e as BusinessError),false,'UNKNOWN','BT_PEER'))
+              }
+            })
+          } catch(e) {finish(this.trace(op,start,numeric(e as BusinessError),false,'UNKNOWN','BT_ACCEPT'))}
+        })
+      } catch(e) {finish(this.trace(op,start,numeric(e as BusinessError),false,'UNKNOWN','BT_LISTEN'))}
     })
   }
   close():void {
+    if(this.closed) return
     this.closed=true
+    this.pending?.('CANCEL')
     clearInterval(this.poll)
-    if(this.peer>=0) closePeer(this.peer)
+    if(this.watching) {
+      try {access.off('stateChange',this.changed)} catch {this.releaseError=true}
+    }
+    if(this.peer>=0) this.release(this.peer,false)
     this.peer=-1
     router.release()
+    if(this.releaseError) throw new Error('BT_CLOSE')
   }
 }

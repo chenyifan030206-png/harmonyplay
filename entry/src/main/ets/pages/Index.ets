@@ -4,11 +4,14 @@ import pasteboard from '@ohos.pasteboard'
 import { COMMIT_SHA } from '../Build'
 import { diff, profiles, settings, Settings, VERSION, REPO } from '../config/Config'
 import { failed, lastPass, tags, EventRow } from '../diagnostics/Session'
-import { Step } from '../connection/BMW'
+import { catalog,variables } from '../config/Experiments'
+import { explain } from '../github/Queue'
+import { labels } from '../platform/SelfTest'
+import { Step,checks } from '../connection/BMW'
 import { lab, Item } from '../platform/Store'
 import { devices, radio, permission } from '../platform/Probe'
 import { router } from '../platform/Router'
-import { clearCredential, download, github, saveCredential } from '../platform/GitHub'
+import { clearCredential, download, latest, github, saveCredential } from '../platform/GitHub'
 
 const tabs:string[]=['首页','诊断','日志','参数','历史','GitHub']
 const ink='#112E43'
@@ -44,6 +47,14 @@ struct Index {
   @State experiment:string='parking'
   @State token:string=''
   @State pending:boolean=false
+  @State showTests:boolean=false
+  @State simulated:boolean=false
+  @State advanced:boolean=false
+  @State variable:string='invite_ms'
+  @State newValue:string=''
+  @State preview:string=''
+  @State previewDigest:string=''
+  @State granted:boolean=false
   @State sending:boolean=false
   @State consentId:string=''
   private timer:number=-1
@@ -66,6 +77,7 @@ struct Index {
     const chosen=lab.history.find((i:Item)=>i.data.id===this.selected) || lab.history[0]
     this.item=chosen ? JSON.parse(JSON.stringify(chosen)) as Item : undefined
     if(!this.paused) this.logs=chosen?chosen.data.events.slice():[]
+    this.granted=lab.consent
     this.running=lab.starting
     this.sending=lab.uploading
     this.names=devices.names.slice()
@@ -82,6 +94,8 @@ struct Index {
     this.tab=t
     this.token=''
     this.consentId=''
+    this.preview=''
+    this.previewDigest=''
     this.sync()
     this.scroller.scrollTo({xOffset:0,yOffset:0})
   }
@@ -90,6 +104,8 @@ struct Index {
     this.note=''
     this.paused=false
     this.consentId=''
+    this.preview=''
+    this.previewDigest=''
     this.sync()
   }
   private live():Item {
@@ -115,12 +131,18 @@ struct Index {
     } catch {this.message='配对未完成，请在系统蓝牙中确认'}
     this.sync()
   }
-  private async start():Promise<void> {
+  private async start(mode:string='NEW',selected:string='ALL'):Promise<void> {
     if(lab.starting) return
+    const parent=mode==='REPEAT'||mode==='COMPARE'?this.live().data:undefined
+    const type=mode==='SELF_TEST'||mode==='BUILD_CAPABILITY'?mode:'BMW_FIELD'
     this.choose('')
     this.message=''
     this.go(1)
-    try {await lab.start(this.ctx(),this.target)} catch {this.message='测试未完成，请检查本地存储和蓝牙授权'}
+    try {
+      await lab.start(this.ctx(),this.target,type,selected,parent,mode==='COMPARE'?this.variable:'',Number(this.newValue),this.simulated)
+      this.sync()
+      if(selected==='T10' && this.item?.data.test_type==='SELF_TEST' && this.item.data.timeline[9].error_code==='AWAIT_CONFIRM') this.showReport()
+    } catch {this.message='测试未完成，请检查参数是否在范围内且已变化、存储和授权'}
     this.sync()
   }
   private toggle(n:number):void {
@@ -135,7 +157,8 @@ struct Index {
   private lines():string[] {
     return this.logs.filter((e:EventRow)=>(this.filter==='全部'||e.component===this.filter) &&
       (this.severity==='全部'||e.severity===this.severity))
-      .map((e:EventRow)=>e.sequence+'  +'+e.elapsed_ms+' ms  '+e.component+' / '+e.stage+'  '+e.result+'  '+e.error_code)
+      .map((e:EventRow)=>e.sequence+'  +'+e.elapsed_ms+' ms  '+e.component+' / '+e.stage+'  '+e.result+'  '+e.error_code+
+        (e.observation?'  '+e.observation.operation+' #'+e.observation.numeric_code+' '+e.observation.duration_ms+'ms':''))
       .filter((s:string)=>s.toLowerCase().includes(this.search.toLowerCase())).reverse()
   }
   private async copy():Promise<void> {
@@ -148,8 +171,8 @@ struct Index {
     try {await lab.exportFile(this.ctx(),this.live());this.message='导出操作结束'}
     catch {this.message='请先结束测试，检查报告和存储权限'}
   }
-  private async fetchConfig():Promise<void> {
-    try {this.draft=await download(this.sha,this.experiment,this.digest);this.message='已校验，请确认差异再应用'}
+  private async fetchConfig(reviewed:boolean=false):Promise<void> {
+    try {this.draft=reviewed?await latest():await download(this.sha,this.experiment,this.digest);this.message='已校验，请确认差异再应用'}
     catch {this.message='下载或校验失败。只接受指定版本和白名单参数，代码变更需更新 HAP'}
   }
   private apply(use:boolean):void {
@@ -172,21 +195,32 @@ struct Index {
     } catch {this.message='请检查凭据、解锁状态和网络'}
     finally {this.pending=false;this.token=''}
   }
+  private showReport():void {
+    try {
+      const i=this.live()
+      const f=lab.preview(i)
+      this.go(5)
+      this.consentId=i.data.id
+      this.previewDigest=f.digest
+      this.preview=f.issue.title+'\n'+f.issue.body
+      this.message='请核对即将公开的完整内容'
+    } catch {this.message='未能生成安全预览，已停止提交'}
+  }
   private async send(confirmed:boolean=false):Promise<void> {
     if(lab.uploading) return
     try {
       const i=this.live()
-      if(!lab.consent && (!confirmed || this.consentId!==i.data.id)) {
-        this.go(5)
-        this.consentId=i.data.id
-        this.message='首次上传，请确认公开范围'
+      if((!confirmed && (!lab.consent || i.data.test_type==='SELF_TEST')) ||
+         (confirmed && (this.consentId!==i.data.id || this.previewDigest!==lab.preview(i).digest))) {
+        this.showReport()
         return
       }
-      if(!lab.consent) lab.authorize()
+      if(!lab.consent && i.data.test_type!=='SELF_TEST') lab.authorize()
+      this.preview=''
       this.consentId=''
       this.message='正在检查报告与 GitHub'
-      const result=await lab.upload(i)
-      this.message=result==='SENT'?'上传成功，已保存 Issue 链接':'已保留报告 · '+result
+      const result=await lab.upload(i,confirmed)
+      this.message=result==='SENT'?'上传成功，已保存 Issue 链接':(i.job?explain(i.job):result)
     } catch {this.message='无法提交，请检查会话是否结束、脱敏校验或存储状态'}
     this.sync()
   }
@@ -215,7 +249,7 @@ struct Index {
     Flex({wrap:FlexWrap.Wrap}) {
       this.action('开始连接测试',()=>{this.start()},!this.running,true)
       this.action('停止测试',()=>{lab.stop('CANCEL')},this.running)
-      this.action('一键复测',()=>{this.start()},!this.running && this.item!==undefined)
+      this.action('原样复测',()=>{this.start('REPEAT')},!this.running && this.item?.data.test_type==='BMW_FIELD')
     }
   }
   @Builder
@@ -228,6 +262,18 @@ struct Index {
     }.width('100%').padding(18).alignItems(HorizontalAlign.Start).backgroundColor(ink).borderRadius(18)
     this.hint('HarmonyOS '+info.majorVersion+' · API '+info.sdkApiVersion+' · '+VERSION+' Lab')
     this.hint(COMMIT_SHA)
+    this.action('手机自检 · 离车可用',()=>{this.showTests=!this.showTests},true,true)
+    if(this.showTests) {
+      this.hint('T04 只验证本机注册和关闭。T10 将单独预览并等待同意。')
+      Flex({wrap:FlexWrap.Wrap}) {
+        this.action('一键自检',()=>{this.start('SELF_TEST')},!this.running,true)
+        this.action('构建能力报告',()=>{this.start('BUILD_CAPABILITY','T01')},!this.running)
+        this.action(this.simulated?'环境 · 模拟器':'环境 · 手机',()=>{this.simulated=!this.simulated},!this.running)
+      }
+      ForEach(checks,(id:string,n:number)=>{
+        this.action(id+'  '+labels[n],()=>{this.start('SELF_TEST',id)},!this.running)
+      },(id:string)=>id+this.running)
+    }
     this.heading('选择车机')
     Flex({wrap:FlexWrap.Wrap}) {
       this.action('读取已配对',()=>{this.scan(false)},!this.running)
@@ -249,12 +295,28 @@ struct Index {
   diagnosis() {
     this.controls()
     if(this.item) {
-      this.hint(this.item.data.id)
+      this.hint(this.item.data.test_type+' · '+this.item.data.environment+' · '+this.item.data.id)
+      if(this.item.data.test_type==='SELF_TEST') {
+        this.hint(this.item.job?.phase==='CONFIRMED'?'T10 回读通过':'T10 需主动上传，远端回执另存')
+      }
+      if(this.item.data.test_type==='BMW_FIELD' && !this.running) {
+        this.heading('单变量对照 · 使用本次冻结配置')
+        this.hint(JSON.stringify(this.item.data.config))
+        Flex({wrap:FlexWrap.Wrap}) {
+          ForEach(variables,(key:string)=>{
+            this.action(key,()=>{this.variable=key},true,this.variable===key)
+          },(key:string)=>key+this.variable)
+        }
+        TextInput({text:this.newValue,placeholder:'仅修改 '+this.variable}).type(InputType.Number)
+          .onChange((v:string)=>{this.newValue=v})
+        this.action('开始对照实验',()=>{this.start('COMPARE')},this.newValue.length>0)
+        this.action('恢复为配置草稿',()=>{this.draft=settings(this.live().data.config);this.go(3)})
+      }
       Text('最后通过  '+lastPass(this.item.data)+'    首个失败  '+failed(this.item.data)).fontColor(red)
       ForEach(this.item.data.timeline,(s:Step)=>{
         Column({space:3}) {
           Row() {
-            Text(s.stage).layoutWeight(1).fontColor(ink).fontWeight(FontWeight.Medium)
+            Text(checks.includes(s.stage)?s.stage+' '+labels[checks.indexOf(s.stage)]:s.stage).layoutWeight(1).fontColor(ink).fontWeight(FontWeight.Medium)
             Text(s.result).fontColor(s.result==='PASS'?green:(s.result==='NOT_RUN'?muted:red))
           }.width('100%')
           if(s.start) {
@@ -262,7 +324,7 @@ struct Index {
             this.hint(s.start+'  →  '+(s.end||'进行中'))
           }
         }.alignItems(HorizontalAlign.Start).padding(12).backgroundColor(Color.White).borderRadius(12)
-      },(s:Step)=>s.stage+s.result+s.attempt+s.end)
+      },(s:Step)=>this.item?.data.id+s.stage+s.result+s.attempt+s.end)
       this.heading('故障反馈 · 可多选')
       Flex({wrap:FlexWrap.Wrap}) {
         ForEach(tags,(t:string,n:number)=>{
@@ -312,10 +374,17 @@ struct Index {
         .onChange((s:string)=>{this.draft.retries=Number(s);this.draft.profile_id='custom'})
     }
     this.heading('从 GitHub 获取实验')
+    this.hint(catalog[0].objective+' · 适用版本 '+catalog[0].version)
+    this.action('获取最新已审核实验',()=>{
+      this.fetchConfig(true)
+    })
+    this.action('高级模式',()=>{this.advanced=!this.advanced})
+    if(this.advanced) {
     TextInput({text:this.sha,placeholder:'已审查提交的完整 SHA'}).onChange((v:string)=>{this.sha=v})
     TextInput({text:this.experiment,placeholder:'配置名，不含扩展名'}).onChange((v:string)=>{this.experiment=v})
     TextInput({text:this.digest,placeholder:'独立核对的文件 SHA-256'}).onChange((v:string)=>{this.digest=v})
     this.action('获取并校验',()=>{this.fetchConfig()})
+    }
     this.heading('当前 → 草稿')
     this.hint(diff(lab.presets.current,this.draft))
     this.hint('当前已应用  '+this.profile)
@@ -349,12 +418,16 @@ struct Index {
       this.action('检查读取权限',()=>{this.account(2)},!this.pending)
       this.action('清除凭据',()=>{this.account(1)},!this.pending)
     }
+    if(this.granted) {
+      this.action('撤销持续范围授权',()=>{lab.authorize(false);this.consentId='';this.sync()})
+    }
     if(this.item) {
       this.heading('本次报告')
+      this.action('预览实际上传内容',()=>{this.showReport()},!!this.item.data.ended && !this.sending)
       this.hint(this.item.data.id+' · '+this.item.data.reason)
       this.hint('点击即授权公开提交本次脱敏诊断，包括系统大版本、API、构建、会话时间、配置、阶段、统计和故障标签。不会上传设备名、凭据、原始流量或自由文本。')
       if(this.item.job) {
-        this.hint(this.item.job.status+' · 尝试 '+this.item.job.attempts+' 次')
+        this.hint(explain(this.item.job)+' · 尝试 '+this.item.job.attempts+' 次')
         if(this.item.job.url) {
           this.hint(this.item.job.url)
           this.action('打开 GitHub',()=>{this.openIssue()})
@@ -363,7 +436,8 @@ struct Index {
         }
       }
       if(this.consentId===this.item.data.id) {
-        this.action('同意范围并公开本次报告',()=>{this.send(true)},!this.sending,true)
+        this.hint(this.preview)
+        this.action(this.item.data.test_type==='SELF_TEST'?'仅公开本次自检并回读':'同意范围并公开本次报告',()=>{this.send(true)},!this.sending,true)
       } else {
         this.action('测试上传 / 提交当前报告',()=>{this.send()},!!this.item.data.ended && !this.sending && !this.item.job?.url,true)
       }

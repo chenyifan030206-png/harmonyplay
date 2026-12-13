@@ -1,4 +1,4 @@
-export const VERSION = '0.1.0'
+export const VERSION = '0.1.1'
 export const REPO = 'chenyifan030206-png/harmonyplay'
 export const VEHICLE = 'BMW_ID85'
 export const COMMIT = /^[a-f0-9]{40}$/
@@ -6,6 +6,8 @@ export const DIGEST = /^[a-f0-9]{64}$/
 export type Hash = (s: string) => string
 
 export interface Settings {
+  sourceCommit?:string
+  sourceDigest?:string
   profile_id: string
   invite_ms: number
   retries: number
@@ -27,10 +29,18 @@ function integer(n:number, min:number, max:number): number {
 }
 export function settings(s: Settings): Settings {
   check(typeof s.profile_id === 'string' && /^[a-z_]{1,24}$/.test(s.profile_id))
-  check(Object.keys(s).length === 5)
-  return {profile_id:s.profile_id, invite_ms:integer(s.invite_ms,10000,90000),
+  const remoteSource=s.sourceCommit!==undefined || s.sourceDigest!==undefined
+  check(Object.keys(s).length === (remoteSource?7:5))
+  const out:Settings={profile_id:s.profile_id, invite_ms:integer(s.invite_ms,10000,90000),
     retries:integer(s.retries,0,2), step_ms:integer(s.step_ms,3000,20000),
     log_limit:integer(s.log_limit,64,512)}
+  if(remoteSource) {
+    check(typeof s.sourceCommit==='string' && COMMIT.test(s.sourceCommit) &&
+      typeof s.sourceDigest==='string' && DIGEST.test(s.sourceDigest))
+    out.sourceCommit=s.sourceCommit
+    out.sourceDigest=s.sourceDigest
+  }
+  return out
 }
 export function diff(a:Settings,b:Settings):string {
   return ['配置 '+a.profile_id+' → '+b.profile_id,
@@ -75,6 +85,8 @@ export function remote(raw:string, url:string, sha:string, id:string, digest:str
   check(typeof o === 'object' && !Array.isArray(o) && Object.keys(o).length > 0)
   const s = settings(profiles[0])
   s.profile_id = 'test_'+id
+  s.sourceCommit=sha
+  s.sourceDigest=digest
   for (const key of Object.keys(o)) {
     switch (key) {
       case 'invite_ms': s.invite_ms = o[key]; break

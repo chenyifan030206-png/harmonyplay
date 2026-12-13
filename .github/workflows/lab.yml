@@ -1,0 +1,42 @@
+name: HarmonyPlay Lab
+on:
+  pull_request:
+  push:
+    branches: [main, feature/harmonyplay-v0.1-lab]
+permissions:
+  contents: read
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.14.1'
+      - run: node --import ./tests/load.mjs --test tests/host.mjs tests/platform.mjs tests/recovery.mjs
+  source-secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: pwsh
+        run: ./tools/scan.ps1
+  config-schema-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.14.1'
+      - run: node --import ./tests/load.mjs --test tests/config.mjs
+  arkts-build:
+    name: arkts-build (NOT RUN · commercial Windows SDK required)
+    if: ${{ false }}
+    runs-on: windows-latest
+    steps:
+      - run: throw 'Use the isolated Windows build documented in docs/BUILD_RECOVERY.md'

@@ -1,16 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {readFileSync} from 'node:fs'
-import {stripTypeScriptTypes} from 'node:module'
+import {adapter} from './adapter.mjs'
 import {Stop,BMW_ID85} from '../entry/src/main/ets/connection/BMW.ts'
 
 // Execute the actual adapter methods with OS modules replaced by local doubles.
-function adapter(file,names,bindings) {
-  const src=readFileSync('entry/src/main/ets/platform/'+file+'.ets','utf8')
-    .replace(/^import .*$/gm,'').replace(/^export /gm,'')
-  const js=stripTypeScriptTypes(src)
-  return Function(...Object.keys(bindings),js+'\nreturn {'+names+'}')( ...Object.values(bindings))
-}
 function probe() {
   const calls=[]
   const spp={SppType:{SPP_RFCOMM:0},sppListen:(name,o,cb)=>{assert.ok(o.secure);spp.listener=cb},

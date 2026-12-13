@@ -9,7 +9,7 @@ registerHooks({
     const result=next(url,{...ctx,format:'module-typescript'})
     // Shared sources also use ArkTS interface imports. Strip type-only names for host ESM.
     const source=Buffer.from(result.source).toString().replace(/import \{([^}]+)\} from/g,(_,names)=>
-      'import { '+names.split(',').map(s=>s.trim()).filter(n=>!['Hash','Settings','EventRow','Port','Issue','Frozen'].includes(n)).join(',')+' } from')
+      'import { '+names.split(',').map(s=>s.trim()).filter(n=>!['Hash','Settings','EventRow','Port','Issue','Frozen','Observation'].includes(n)).join(',')+' } from')
     return {...result,source}
   }
 })

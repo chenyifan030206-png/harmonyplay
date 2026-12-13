@@ -19,7 +19,7 @@ const fixture=async()=>{
 }
 const frozen=async()=>freeze(await fixture(),hash,Buffer.byteLength)
 const response=(status,body=[])=>({status,text:JSON.stringify(body),retry:0})
-const receipt=j=>({...j.snapshot.issue,number:42,html_url:'https://github.com/'+REPO+'/issues/42'})
+const receipt=j=>({...j.snapshot.issue,id:100042,number:42,html_url:'https://github.com/'+REPO+'/issues/42'})
 
 test('MOCK only: full flow, repeated run guard, session isolation',async()=>{
   const s=make()
@@ -104,7 +104,7 @@ test('MOCK strict config, pin, content digest, rollback and snapshot',()=>{
   assert.throws(()=>source(sha,'../parking'))
   assert.throws(()=>parse(raw,url+'?'))
   assert.throws(()=>parse(raw,url,'0'.repeat(64)))
-  for(const bad of [raw.replace('45000','0'),raw.replace('retries','native'),raw.replace('0.1.0','0.2.0'),
+  for(const bad of [raw.replace('45000','0'),raw.replace('retries','native'),raw.replace('0.1.1','0.2.0'),
     raw.replace('45000','"45000"'),raw.replace('BMW_ID85','ID9'),raw.replace('retries','__proto__')]) assert.throws(()=>parse(bad))
   assert.throws(()=>settings({...profiles[0],retries:3}))
 })
@@ -152,7 +152,7 @@ test('MOCK success, lock, 201 receipt and link',async()=>{
   const j=new Job(await frozen()),q=new Queue()
   let posts=0
   const run=()=>q.send(j,async(path,b)=>{
-    if(!b)return response(200)
+    if(!b)return response(200,path==='/issues/42'?receipt(j):[])
     posts++
     return response(201,receipt(j))
   },()=>{},0)
