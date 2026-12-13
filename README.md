@@ -1,3 +1,23 @@
-# HarmonyPlay
+# HarmonyPlay 0.1.0 Lab
 
-HarmonyOS 手机端无线 CarPlay 研究与停车诊断工具。目标为 BMW iDrive 8.5。初始仓库尚无可安装版本。
+**BUILD_BLOCKED · G0 通过，尚无可安装 HAP。** 原生 HarmonyOS 手机应用，面向 BMW iDrive 8.5 / MGU 的停车诊断。当前代码可供审查，未经过鸿蒙编译、真机或宝马实测。无 APK、转换盒、Root 或车机改装依赖。
+
+## 本轮范围
+
+- ArkUI 六页，支持蓝牙发现、配对选择、被动 RFCOMM 等待、阶段时间轴、筛选日志、故障标签、参数和历史。手机与车辆的配对确认由系统处理，测试阶段复核目标。
+- 只接受选中对端。未接入合法认证和会话实现，最远到 AUTH / AUTH_UNAVAILABLE。没有 Wi-Fi 交接、实际投屏、媒体或车机触控。
+- 有界事件记录、异常恢复、完整 JSON 导出、GitHub Issues 公开摘要、系统资产库和手动重试。实验配置限定仓库、路径、提交、摘要和参数范围。
+- [合成测试 #1](https://github.com/chenyifan030206-png/harmonyplay/issues/1) 已通过连接器写入并回读。手机上传仍待验证。
+
+## 使用入口
+
+|需要|文档|
+|---|---|
+|准备构建、生成完整 Commit SHA 和复现测试|[构建、工具链与日志](docs/BUILD.md)|
+|查看 G0–G8 与限制|[停车测试和阻塞项](docs/FIELD_TEST.md)|
+|核查源码和许可证|[固定上游版本](UPSTREAM_REVIEW.md) · [原创权利](LICENSE.md)|
+|核查权限与 API|[能力矩阵](docs/API_MATRIX.md)|
+|测试免编译配置|[参数、回滚及固定样本](docs/CONFIG.md)|
+|上传、去重和隐私|[GitHub 设置](docs/GITHUB.md)|
+
+主机测试使用 Node 24，在根目录执行 `node --import ./tests/load.mjs --test tests/host.mjs tests/platform.mjs`。在 DevEco 打开前先于干净的 Git 工作区执行 `pwsh -File tools/build.ps1 -PrepareOnly` 生成构建信息。禁止提交本地签名配置、凭据、车辆材料或私人日志。仅在安全停车状态操作。

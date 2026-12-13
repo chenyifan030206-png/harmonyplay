@@ -61,7 +61,7 @@ interface Experiment {
 }
 export function source(sha:string,id:string):string {
   check(COMMIT.test(sha) && /^[a-z_]{1,18}$/.test(id))
-  return 'https://raw.githubusercontent.com/'+REPO+'/'+sha+'/configs/experiments/'+id+'.json'
+  return 'https://api.github.com/repos/'+REPO+'/contents/configs/experiments/'+id+'.json?ref='+sha
 }
 export function remote(raw:string, url:string, sha:string, id:string, digest:string, hash:Hash):Settings {
   check(url === source(sha,id) && raw.length <= 8192 && DIGEST.test(digest) && hash(raw) === digest)

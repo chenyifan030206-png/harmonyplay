@@ -43,7 +43,8 @@ export async function github(path:string,body?:Issue):Promise<ResponseData> {
 }
 export async function download(sha:string,id:string,digest:string):Promise<Settings> {
   const url=source(sha,id)
-  const res=await router.fetch(url,{},'',true)
+  const headers:Record<string,string>={'Accept':'application/vnd.github.raw+json','User-Agent':'HarmonyPlay-Lab'}
+  const res=await router.fetch(url,headers,'',true)
   check(res.status===200)
   return remote(res.text,url,sha,id,digest,hash)
 }
