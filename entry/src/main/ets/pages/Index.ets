@@ -11,6 +11,7 @@ import { Step,checks } from '../connection/BMW'
 import { lab, Item } from '../platform/Store'
 import { devices, radio, permission } from '../platform/Probe'
 import { router } from '../platform/Router'
+import { readHiCarStatus } from '../platform/HiCar'
 import { clearCredential, download, latest, github, saveCredential } from '../platform/GitHub'
 
 const tabs:string[]=['首页','诊断','日志','参数','历史','GitHub']
@@ -27,6 +28,7 @@ struct Index {
   @State message:string=''
   @State status:string=''
   @State bt:string=''
+  @State hicarStatus:string=''
   @State net:string=''
   @State target:string=''
   @State names:string[]=[]
@@ -273,6 +275,11 @@ struct Index {
       ForEach(checks,(id:string,n:number)=>{
         this.action(id+'  '+labels[n],()=>{this.start('SELF_TEST',id)},!this.running)
       },(id:string)=>id+this.running)
+    }
+    this.heading('系统 HiCar')
+    this.action('查看原厂 HiCar 状态',()=>{this.hicarStatus=readHiCarStatus()},!this.running)
+    if(this.hicarStatus) {
+      this.hint(this.hicarStatus)
     }
     this.heading('选择车机')
     Flex({wrap:FlexWrap.Wrap}) {
