@@ -1,0 +1,15 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name=viewport content="width=device-width,initial-scale=1">
+<title>HarmonyPlay 0.2.0 · 本地台架</title>
+<style>
+:root{color-scheme:dark}body{margin:auto;max-width:900px;padding:1rem;font:16px system-ui;background:#101828;color:#f7fafc}canvas{display:block;max-width:100%;width:100%;height:auto;background:#111827;touch-action:manipulation}button{font:inherit;margin:.8rem 0;padding:.65rem 1rem}output{display:block;margin:.55rem 0}pre{white-space:pre-wrap}
+</style>
+<h1>HarmonyPlay 0.2.0 本地台架</h1>
+<p>在浏览器绘制自有画面。不连接车机，不运行 CarPlay，也不申请系统权限。</p>
+<canvas width=720 height=300 aria-label="彩条测试画面"></canvas>
+<button type=button disabled id=pause>暂停画面</button>
+<output id=status>会话：等待首帧</output>
+<output id=counter>帧：0</output>
+<output id=point>坐标：未触摸</output>
+<pre id=events>本站事件：尚未记录</pre>
+<script src="bench.js"></script>
+</html>

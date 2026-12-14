@@ -1,0 +1,6 @@
+{
+  "name": "libhpcodec.so",
+  "types": "./Index.d.ts",
+  "version": "0.2.0",
+  "description": "Read-only hardware AVC capability query"
+}
