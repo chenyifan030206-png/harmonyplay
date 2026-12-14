@@ -1,0 +1,7 @@
+{
+  "modelVersion": "26.0.1",
+  "dependencies": {},
+  "execution": {
+    "daemon": false
+  }
+}

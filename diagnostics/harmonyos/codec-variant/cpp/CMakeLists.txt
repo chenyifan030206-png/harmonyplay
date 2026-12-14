@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.5.0)
+project(HarmonyPlayCodecProbe LANGUAGES CXX)
+if(DEFINED PACKAGE_FIND_FILE)
+    include(${PACKAGE_FIND_FILE})
+endif()
+add_library(hpcodec SHARED native_query.cpp)
+target_compile_features(hpcodec PRIVATE cxx_std_17)
+target_link_libraries(hpcodec PUBLIC libace_napi.z.so libnative_media_codecbase.so)
