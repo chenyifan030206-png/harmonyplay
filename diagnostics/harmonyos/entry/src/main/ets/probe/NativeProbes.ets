@@ -46,6 +46,10 @@ export async function radio(ctx: common.UIAbilityContext, f: Findings): Promise<
 }
 
 export async function wifi(f: Findings): Promise<string> {
+  if (!canIUse('SystemCapability.Communication.NetManager.Core')) {
+    f.wifi = Outcome.Unavailable
+    return '系统未声明网络信息查询能力'
+  }
   f.wifi = Outcome.Untested
   try {
     const handles = await net.getAllNets()
@@ -69,10 +73,15 @@ export async function wifi(f: Findings): Promise<string> {
 
 // Bind a single ephemeral loopback socket; require a matching receive callback, not just send().
 async function exchange(udp: socket.UDPSocket): Promise<boolean> {
-  await udp.bind({ address: '127.0.0.1', family: 1, port: 0 })
-  const bound = await udp.getLocalAddress()
-  const port = bound.port ?? 0
-  if (bound.address !== '127.0.0.1' || port < 1 || port > 65535) return false
+  let port = 0
+  try {
+    await udp.bind({ address: '127.0.0.1', family: 1, port: 0 })
+    const bound = await udp.getLocalAddress()
+    port = bound.port ?? 0
+    if (bound.address !== '127.0.0.1' || port < 1 || port > 65535) return false
+  } catch {
+    return false
+  }
   return new Promise<boolean>((resolve) => {
     udp.on('message', (msg: socket.SocketMessageInfo) => {
       if (isLocalEcho(msg.message, msg.remoteInfo.address, msg.remoteInfo.port, port)) resolve(true)
@@ -84,6 +93,10 @@ async function exchange(udp: socket.UDPSocket): Promise<boolean> {
   })
 }
 export async function loopback(f: Findings): Promise<string> {
+  if (!canIUse('SystemCapability.Communication.NetStack')) {
+    f.loopback = Outcome.Unavailable
+    return '系统未声明网络套接字能力'
+  }
   f.loopback = Outcome.Untested
   let udp: socket.UDPSocket | undefined = undefined
   let timer = -1

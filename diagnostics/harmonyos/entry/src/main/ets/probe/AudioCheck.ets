@@ -2,11 +2,6 @@ import audio from '@ohos.multimedia.audio'
 import { abilityAccessCtrl, common } from '@kit.AbilityKit'
 import { Findings, Outcome, tone } from './Observations'
 
-const format: audio.AudioStreamInfo = {
-  samplingRate: audio.AudioSamplingRate.SAMPLE_RATE_48000, channels: audio.AudioChannel.CHANNEL_1,
-  sampleFormat: audio.AudioSampleFormat.SAMPLE_FORMAT_S16LE, encodingType: audio.AudioEncodingType.ENCODING_TYPE_RAW
-}
-
 // Exit early on background, including when the platform permission dialog is still pending.
 class AudioCheck {
   private generation: number = 0
@@ -39,6 +34,17 @@ class AudioCheck {
     if (mic) f.capture = Outcome.Untested
     else f.playback = Outcome.Untested
     try {
+      if (!canIUse('SystemCapability.Multimedia.Audio.Core') ||
+        (mic && !canIUse('SystemCapability.Multimedia.Audio.Capturer')) ||
+        (!mic && !canIUse('SystemCapability.Multimedia.Audio.Renderer'))) {
+        if (mic) f.capture = Outcome.Unavailable
+        else f.playback = Outcome.Unavailable
+        return mic ? '系统未声明音频采集能力' : '系统未声明音频播放能力'
+      }
+      const format: audio.AudioStreamInfo = {
+        samplingRate: audio.AudioSamplingRate.SAMPLE_RATE_48000, channels: audio.AudioChannel.CHANNEL_1,
+        sampleFormat: audio.AudioSampleFormat.SAMPLE_FORMAT_S16LE, encodingType: audio.AudioEncodingType.ENCODING_TYPE_RAW
+      }
       if (mic) {
         const auth = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(ctx,
           ['ohos.permission.MICROPHONE'])
@@ -53,7 +59,7 @@ class AudioCheck {
         if (!capturer) return '系统未提供采集器'
         input = capturer
         if (generation === this.generation) {
-          capturer.on('readData', (data: ArrayBuffer) => { if (data.byteLength > 0) count++ })
+          capturer.on('readData', (data: ArrayBuffer) => { if (generation === this.generation && data.byteLength > 0) count++ })
           await capturer.start()
           started = true
         }
@@ -65,7 +71,11 @@ class AudioCheck {
         output = renderer
         if (generation === this.generation) {
           renderer.on('writeData', (data: ArrayBuffer): audio.AudioDataCallbackResult => {
-            count = tone(data, count)
+            if (generation !== this.generation) {
+              new Uint8Array(data).fill(0)
+            } else {
+              count = tone(data, count)
+            }
             return audio.AudioDataCallbackResult.VALID
           })
           await renderer.start()

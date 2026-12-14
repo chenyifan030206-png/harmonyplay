@@ -4,7 +4,11 @@ import { sound } from './probe/AudioCheck'
 
 export default class EntryAbility extends UIAbility {
   onWindowStageCreate(stage: window.WindowStage): void {
-    stage.loadContent('pages/Index')
+    try {
+      stage.loadContent('pages/Index').catch(() => { console.error('Native probe page failed to load') })
+    } catch {
+      console.error('Native probe page unavailable')
+    }
   }
   onForeground(): void {
     AppStorage.setOrCreate('hpForeground', (AppStorage.get<number>('hpForeground') ?? 0) + 1)
