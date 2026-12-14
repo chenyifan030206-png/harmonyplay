@@ -8,7 +8,7 @@
 
 - **HarmonyPlay 原生 HAP：** 不用 Shizuku。现有原生版能查看系统 HiCar 状态、做蓝牙和连接诊断，不会把仅支持无线 CarPlay 的宝马变成 HiCar 车机。
 - **HarmonyPlay-ZhuoYiTong-0.2.0.apk：** Windows 桌面已有的卓易通测试包；能做外接屏、窗口流畅度测试，已通过安卓模拟器安装。它只是兼容性测试工具，不含 HyperCar 或 Shizuku，也不能替代车机投屏。
-- **HyperCar Android + Shizuku：** 这是要验证的真正投屏组合。兼容的原生安卓手机按下节操作。Pura X Max 上能打开卓易通里的 APK，只证明安装/启动；还要看 Shizuku 能否正常启动并被 HyperCar 识别，不能跳过这关。
+- **HyperCar Android + Shizuku：** 这是要验证的真正投屏组合。上游要求 arm64-v8a、Android 12 或更新版本；兼容的原生安卓手机按下节操作。Pura X Max 上能打开卓易通里的 APK，只证明安装/启动；还要看 Shizuku 能否正常启动并被 HyperCar 识别，不能跳过这关。
 
 ### 兼容安卓手机：首次设置
 
@@ -38,7 +38,7 @@
 
 - **Native HarmonyPlay HAP:** does not use Shizuku. It can inspect system HiCar status and run connection diagnostics. HiCar is not CarPlay.
 - **HarmonyPlay-ZhuoYiTong-0.2.0.apk:** the compatibility test package on the Windows desktop. It tests external displays and local draw timing; it neither contains HyperCar/Shizuku nor projects to BMW CarPlay.
-- **HyperCar for Android + Shizuku:** the combination to validate. Starting Android APKs in 卓易通 is not proof that they can access the required system capabilities.
+- **HyperCar for Android + Shizuku:** the combination to validate. Upstream requires an arm64-v8a phone on Android 12 or later. Starting Android APKs in 卓易通 is not proof that they can access the required system capabilities.
 
 ### First-time setup on a compatible Android phone
 
