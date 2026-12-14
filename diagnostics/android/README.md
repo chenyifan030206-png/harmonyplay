@@ -48,7 +48,7 @@
 |avc_output|HW / SW（系统未标为硬编）/ AVC（未分类）/ UNSUITABLE / UNAVAILABLE / FAILED。仅测 320×240、15 fps、400 kbps 的 Flexible YUV420 自有彩条，至多试两个硬编和一个其他编码器；未核实解码或投屏。|
 |own_canvas / own_touch|本地 View 绘制或收到抬指事件后 PASS。帧号、坐标和 FPS 不进报告。|
 |mic|最多请求 700 ms、44.1 kHz 单声道 PCM；HAS_SAMPLES / SILENT 需至少 100 ms 数据。也可能 UNAVAILABLE / FAILED / DENIED / INTERRUPTED。只用内存缓冲区，非零不等于音质正常。|
-|playback|短音播放头走过一半才为 PASS；否则 FAILED / DENIED / INTERRUPTED。请本人确认是否听到，未验证车载音频。|
+|playback|短音播放位置达到完整测试音长度才为 PASS；否则 FAILED / DENIED / INTERRUPTED。请本人确认是否听到，未验证车载音频。|
 |lifecycle|STOPPED / RETURNED 只记录同一 Activity 的 onStop → onResume，未验证长时间保活。|
 
 ## 构建与核查
