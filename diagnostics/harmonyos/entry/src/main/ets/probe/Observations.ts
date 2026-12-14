@@ -3,6 +3,10 @@ export enum Outcome {
   Untested, Public, Authorized, Unavailable, Permission, NoPeer, NotApplicable
 }
 export class Findings {
+  radioState: string = 'UNKNOWN'
+  discoveryState: string = 'UNKNOWN'
+  wifiState: string = 'UNKNOWN'
+  outputRoute: string = 'UNKNOWN'
   radio: Outcome = Outcome.Untested
   discoverability: Outcome = Outcome.Untested
   wifi: Outcome = Outcome.Untested
@@ -119,4 +123,61 @@ export function tone(buffer: ArrayBuffer, index: number): number {
     samples[i] = Math.round(900 * envelope * Math.sin(2 * Math.PI * 440 * n / 48000))
   }
   return index + samples.length
+}
+
+// Independent local-only field record. User observations never feed the capability / vehicle gate.
+function category(value: string, choices: string[]): string {
+  return choices.includes(value) ? value : 'UNKNOWN'
+}
+export function discoveryCode(mode: number): string {
+  switch (mode) {
+    case 0: case 1: return 'NOT_VISIBLE'
+    case 2: case 4: return 'GENERAL'
+    case 3: case 5: return 'LIMITED'
+    default: return 'UNKNOWN'
+  }
+}
+class Snapshot {
+  phase: string
+  radio: string
+  discovery: string
+  wifiBearer: string
+  localUdp: string
+  constructor(index: number, f: Findings) {
+    this.phase = ['BEFORE', 'ADDING_DEVICE', 'AFTER'][index]
+    this.radio = f.radio === Outcome.Permission ? 'DENIED' :
+      f.radio === Outcome.Unavailable ? 'UNAVAILABLE' :
+      f.radio === Outcome.Authorized ? category(f.radioState, ['OFF', 'BLE_ONLY', 'CLASSIC_ON', 'TRANSITION']) : 'UNKNOWN'
+    this.discovery = this.radio === 'CLASSIC_ON' && f.discoverability === Outcome.Authorized ?
+      category(f.discoveryState, ['NOT_VISIBLE', 'GENERAL', 'LIMITED']) : 'UNKNOWN'
+    this.wifiBearer = f.wifi === Outcome.Public ? category(f.wifiState, ['SEEN', 'NOT_SEEN']) :
+      f.wifi === Outcome.Unavailable ? 'UNAVAILABLE' : 'UNKNOWN'
+    this.localUdp = f.loopback === Outcome.Public ? 'ECHO_MATCH' :
+      f.loopback === Outcome.Unavailable ? 'UNAVAILABLE' : 'NOT_VERIFIED'
+  }
+}
+class ParkedReport {
+  schema: string = 'hp.parked.1'
+  environmentDeclared: string
+  parkedDeclared: boolean = true
+  phoneSamples: Snapshot[] = []
+  manualHeadUnit: string
+  testToneOutput: string
+  manuallyHeardInCar: string
+  carPlaySession: string = 'UNTESTED'
+  constructor(environment: string, samples: Findings[], screen: string, sound: Findings, heard: string) {
+    if (environment !== 'PHONE' && environment !== 'EMULATOR') throw new Error('SELECT_ENVIRONMENT')
+    if (samples.length < 1 || samples.length > 3) throw new Error('NO_PARKED_SAMPLE')
+    this.environmentDeclared = environment
+    for (let i = 0; i < samples.length; i++) this.phoneSamples.push(new Snapshot(i, samples[i]))
+    this.manualHeadUnit = samples.length === 3 ?
+      category(screen, ['NOT_LISTED', 'LISTED', 'PAIRING_PROMPT', 'MEDIA_CONNECTED', 'FAILED']) : 'UNKNOWN'
+    this.testToneOutput = samples.length === 3 && sound.playback === Outcome.Public ?
+      category(sound.outputRoute, ['A2DP', 'OTHER', 'MULTIPLE']) : 'UNTESTED'
+    this.manuallyHeardInCar = this.testToneOutput === 'UNTESTED' ? 'UNKNOWN' : category(heard, ['YES', 'NO'])
+  }
+}
+export function parkedPreview(environment: string, samples: Findings[], screen: string, sound: Findings,
+  heard: string): string {
+  return JSON.stringify(new ParkedReport(environment, samples, screen, sound, heard), null, 2)
 }

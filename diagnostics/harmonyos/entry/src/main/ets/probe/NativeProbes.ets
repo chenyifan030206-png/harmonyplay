@@ -4,7 +4,7 @@ import bt from '@ohos.bluetooth.connection'
 import net from '@ohos.net.connection'
 import socket from '@ohos.net.socket'
 import { abilityAccessCtrl, common } from '@kit.AbilityKit'
-import { Findings, Outcome, isLocalEcho, visible } from './Observations'
+import { Findings, Outcome, isLocalEcho, visible, discoveryCode } from './Observations'
 
 export function systemSummary(): string {
   try {
@@ -17,6 +17,8 @@ export function systemSummary(): string {
 }
 
 export async function radio(ctx: common.UIAbilityContext, f: Findings): Promise<string> {
+  f.radioState = 'UNKNOWN'
+  f.discoveryState = 'UNKNOWN'
   f.radio = Outcome.Untested
   f.discoverability = Outcome.Untested
   if (!canIUse('SystemCapability.Communication.Bluetooth.Core')) {
@@ -34,10 +36,15 @@ export async function radio(ctx: common.UIAbilityContext, f: Findings): Promise<
     }
     const state = access.getState()
     f.radio = Outcome.Authorized
+    f.radioState = state === access.BluetoothState.STATE_OFF ? 'OFF' :
+      state === access.BluetoothState.STATE_BLE_ON ? 'BLE_ONLY' :
+      state === access.BluetoothState.STATE_ON ? 'CLASSIC_ON' : 'TRANSITION'
     if (state === access.BluetoothState.STATE_OFF) return '蓝牙已关闭，未检查可发现性'
     if (state === access.BluetoothState.STATE_BLE_ON) return '仅低功耗蓝牙，未检查可发现性'
     if (state !== access.BluetoothState.STATE_ON) return '经典蓝牙未就绪，请稍后重试'
-    const label = visible(bt.getBluetoothScanMode())
+    const mode = bt.getBluetoothScanMode()
+    f.discoveryState = discoveryCode(mode)
+    const label = visible(mode)
     f.discoverability = Outcome.Authorized
     return '经典蓝牙已开启 · ' + label
   } catch {
@@ -46,6 +53,7 @@ export async function radio(ctx: common.UIAbilityContext, f: Findings): Promise<
 }
 
 export async function wifi(f: Findings): Promise<string> {
+  f.wifiState = 'UNKNOWN'
   if (!canIUse('SystemCapability.Communication.NetManager.Core')) {
     f.wifi = Outcome.Unavailable
     return '系统未声明网络信息查询能力'
@@ -58,6 +66,7 @@ export async function wifi(f: Findings): Promise<string> {
       try {
         const capabilities = await net.getNetCapabilities(h)
         if (capabilities.bearerTypes.includes(net.NetBearType.BEARER_WIFI)) {
+          f.wifiState = 'SEEN'
           f.wifi = Outcome.Public
           return '检测到 Wi-Fi 网络，未验证车机链路'
         }
@@ -65,6 +74,7 @@ export async function wifi(f: Findings): Promise<string> {
     }
     if (failed) return '部分网络不可读取，Wi-Fi 状态不确定'
     f.wifi = Outcome.Public
+    f.wifiState = 'NOT_SEEN'
     return '应用当前未见 Wi-Fi 网络'
   } catch {
     return '网络状态查询失败'

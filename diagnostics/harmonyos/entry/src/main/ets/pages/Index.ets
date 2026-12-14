@@ -1,5 +1,5 @@
 import { common } from '@kit.AbilityKit'
-import { Findings, Outcome, preview } from '../probe/Observations'
+import { Findings, Outcome, preview, parkedPreview } from '../probe/Observations'
 import { radio, loopback, wifi, systemSummary } from '../probe/NativeProbes'
 import { sound } from '../probe/AudioCheck'
 import { codecSummary } from '../probe/Codec'
@@ -30,6 +30,15 @@ struct Index {
   @State summary: string = ''
   @State device: string = systemSummary()
   @State encoder: string = codecSummary()
+  @State phase: number = 0
+  @State parkedText: string = ''
+  @State parkedReport: string = ''
+  @State screenChoice: string = 'UNKNOWN'
+  @State heard: string = 'UNKNOWN'
+  @State toneResult: string = ''
+  private samples: Findings[] = []
+  private toneFinding: Findings = new Findings()
+  private pageEpoch: number = 0
   private f: Findings = new Findings()
   private canvas: CanvasRenderingContext2D = new CanvasRenderingContext2D(new RenderingContextSettings(true))
   private paintedWidth: number = 0
@@ -48,12 +57,15 @@ struct Index {
     this.start()
   }
   onPageHide(): void {
+    this.pageEpoch++
+    this.parkedReport = ''
     this.pageVisible = false
     this.stop()
     sound.cancel()
     this.summary = ''
   }
   aboutToDisappear(): void {
+    this.pageEpoch++
     this.stop()
     sound.cancel()
   }
@@ -122,11 +134,144 @@ struct Index {
   heading(label: string) {
     Text(label).fontSize(18).fontWeight(FontWeight.Bold).fontColor('#14294A').width('100%')
   }
+  private resetParked(): void {
+    if (this.busy) return
+    this.samples = []
+    this.phase = 0
+    this.screenChoice = 'UNKNOWN'
+    this.heard = 'UNKNOWN'
+    this.toneResult = ''
+    this.toneFinding = new Findings()
+    this.parkedText = ''
+    this.parkedReport = ''
+  }
+  private async sampleParked(): Promise<void> {
+    if (this.busy || this.phase >= 3) return
+    this.busy = true
+    this.parkedReport = ''
+    const epoch = this.pageEpoch
+    const backgroundAtStart = this.backgroundCount
+    const f = new Findings()
+    this.parkedText = '正在采样……'
+    try {
+      let b = '蓝牙未授权，本轮不再请求'
+      if (this.samples.length > 0 && this.samples[0].radio === Outcome.Permission) f.radio = Outcome.Permission
+      else b = await radio(this.context(), f)
+      if (epoch !== this.pageEpoch || backgroundAtStart !== this.backgroundCount) return
+      const w = await wifi(f)
+      if (epoch !== this.pageEpoch || backgroundAtStart !== this.backgroundCount) return
+      const u = await loopback(f)
+      if (epoch !== this.pageEpoch || backgroundAtStart !== this.backgroundCount) return
+      this.samples.push(f)
+      this.phase = this.samples.length
+      this.parkedText = '第 ' + this.phase + ' 次：' + b + '；' + w + '；' + u
+    } catch {
+      this.parkedText = '未能完成本次采样，请重试。'
+    } finally {
+      if (epoch !== this.pageEpoch || backgroundAtStart !== this.backgroundCount) {
+        this.parkedText = '采样时已离开前台，本次未记录，请重试。'
+      }
+      this.busy = false
+    }
+  }
+  private async parkedTone(): Promise<void> {
+    if (this.busy || this.phase !== 3) return
+    this.busy = true
+    this.parkedReport = ''
+    this.heard = 'UNKNOWN'
+    this.toneFinding = new Findings()
+    const epoch = this.pageEpoch
+    const backgroundAtStart = this.backgroundCount
+    try {
+      this.toneResult = await sound.run(false, this.context(), this.toneFinding)
+      if (this.toneFinding.playback === Outcome.Public) {
+        const route = this.toneFinding.outputRoute
+        this.toneResult += route === 'A2DP' ? '。系统报告蓝牙 A2DP 输出，不代表特定车辆。' :
+          route === 'OTHER' ? '。系统报告其他输出类型。' :
+          route === 'MULTIPLE' ? '。系统报告多个输出，无法唯一判断。' : '。输出类型无法读取。'
+      }
+    } catch {
+      this.toneFinding = new Findings()
+      this.toneResult = '未能播放提示音。'
+    } finally {
+      if (epoch !== this.pageEpoch || backgroundAtStart !== this.backgroundCount) {
+        this.toneFinding = new Findings()
+        this.toneResult = '已离开前台，提示音结果作废。'
+      }
+      this.busy = false
+    }
+  }
+  @Builder
+  manualChoice(label: string, code: string) {
+    Button((this.screenChoice === code ? '已选 · ' : '') + label).width('100%').enabled(!this.busy)
+      .onClick(() => {
+        this.screenChoice = this.screenChoice === code ? 'UNKNOWN' : code
+        this.parkedReport = ''
+      })
+  }
+  @Builder
+  parkedPanel() {
+    Column({ space: 9 }) {
+      this.heading('驻车对照 · 3 次采样')
+      Text('停稳并挂入 P 挡。先别在车机添加设备。仅记录手机状态，不改蓝牙设置或主动连接车辆。').probeDetail()
+      if (this.phase === 0) {
+        Button('已驻车，授权并记录初始状态').width('100%').enabled(!this.busy)
+          .onClick(() => { this.sampleParked() })
+      } else if (this.phase === 1) {
+        Text('在车机打开“添加移动设备”，保持搜索窗口。').probeDetail()
+        Button('记录车机搜索期间的状态').width('100%').enabled(!this.busy)
+          .onClick(() => { this.sampleParked() })
+      } else if (this.phase === 2) {
+        Text('仅在系统设置中尝试连接自己的车辆。核对两端提示，不要记录配对码。成功或失败后返回此页。').probeDetail()
+        Button('记录操作后的状态').width('100%').enabled(!this.busy)
+          .onClick(() => { this.sampleParked() })
+      }
+      Text(this.parkedText).probeDetail()
+      if (this.phase === 3) {
+        Text('选填：车机上实际看到的结果（再点取消）').probeDetail()
+        this.manualChoice('没有列出手机', 'NOT_LISTED')
+        this.manualChoice('列出了手机', 'LISTED')
+        this.manualChoice('出现配对提示', 'PAIRING_PROMPT')
+        this.manualChoice('显示蓝牙媒体已连接', 'MEDIA_CONNECTED')
+        this.manualChoice('提示失败', 'FAILED')
+        Text('选填：先调低音量。只读本次提示音的输出类型，不会切换设备。').probeDetail()
+        Button('播放短音并检查音频输出').width('100%').enabled(!this.busy)
+          .onClick(() => { this.parkedTone() })
+        Text(this.toneResult).probeDetail()
+        if (!this.busy && this.toneFinding.playback === Outcome.Public) {
+          Row({ space: 8 }) {
+            Button(this.heard === 'YES' ? '已选：车内听到' : '车内听到').layoutWeight(1)
+              .onClick(() => { this.heard = this.heard === 'YES' ? 'UNKNOWN' : 'YES'; this.parkedReport = '' })
+            Button(this.heard === 'NO' ? '已选：未听到' : '未听到').layoutWeight(1)
+              .onClick(() => { this.heard = this.heard === 'NO' ? 'UNKNOWN' : 'NO'; this.parkedReport = '' })
+          }.width('100%')
+        }
+      }
+      if (this.phase > 0) {
+        Text('车机提示和听感仅为手动记录。Wi-Fi 可见、本机回环、蓝牙音频均不表示 CarPlay 已连接。').probeDetail()
+        Button('真机 · 预览驻车记录').width('100%').enabled(!this.busy)
+          .onClick(() => {
+            this.parkedReport = parkedPreview('PHONE', this.samples, this.screenChoice, this.toneFinding, this.heard)
+          })
+        Button('模拟器 · 预览驻车记录').width('100%').enabled(!this.busy)
+          .onClick(() => {
+            this.parkedReport = parkedPreview('EMULATOR', this.samples, this.screenChoice, this.toneFinding, this.heard)
+          })
+        if (this.parkedReport.length > 0) {
+          Text('仅本地，长按复制。退出进程后不保留。').probeDetail()
+          Text(this.parkedReport).fontSize(13).fontColor('#233E5D').width('100%').copyOption(CopyOptions.LocalDevice)
+        }
+        Button('清空本轮并重新开始').width('100%').enabled(!this.busy)
+          .onClick(() => { this.resetParked() })
+      }
+    }.padding(14).borderRadius(14).backgroundColor('#FFFFFF').width('100%')
+  }
   build() {
     Scroll() {
       Column({ space: 12 }) {
         Text('HarmonyPlay · 原生诊断').fontSize(23).fontWeight(FontWeight.Bold).fontColor('#13294B').width('100%')
-        Text('0.2.0 ｜ 本机功能检查，不发起 CarPlay 会话。请在离车或停车时操作。').probeDetail()
+        Text('0.2.1 ｜ 驻车测试与本机检查，不发起 CarPlay 会话。').probeDetail()
+        this.parkedPanel()
         Column({ space: 9 }) {
           this.heading('系统与调试')
           Text(this.device).probeDetail()

@@ -107,3 +107,92 @@ test('dynamic status fields bind directly to ArkUI Text nodes', () => {
   assert.match(ui,/Text\('绘制帧 ' \+ this\.frame/)
   assert.doesNotMatch(ui,/\bbackground:\s*number/)
 })
+
+test('parked snapshots: preserve phone state, not network or vehicle identity', async () => {
+  const f = new Findings()
+  const access = {BluetoothState: {STATE_OFF:0, STATE_ON:2, STATE_BLE_ON:5}, getState:()=>2}
+  const net = {NetBearType:{BEARER_WIFI:1},getAllNets:async()=>[0],getNetCapabilities:async()=>({bearerTypes:[1]})}
+  const grant={authResults:[0]}
+  const probe=harness('NativeProbes','radio,wifi',{
+    access,net,bt:{getBluetoothScanMode:()=>4},
+    abilityAccessCtrl:{createAtManager:()=>({requestPermissionsFromUser:async()=>grant})}
+  })
+  await probe.radio({}, f)
+  await probe.wifi(f)
+  const get=()=>JSON.parse(model.parkedPreview('EMULATOR',[f],'LISTED',new Findings(),'YES'))
+  assert.deepEqual(get().phoneSamples[0],{
+    phase:'BEFORE',radio:'CLASSIC_ON',discovery:'GENERAL',wifiBearer:'SEEN',localUdp:'NOT_VERIFIED'
+  })
+  assert.equal(get().manualHeadUnit,'UNKNOWN')
+  grant.authResults[0]=-1
+  net.getNetCapabilities=async()=>{throw Error('private ssid')}
+  await probe.radio({},f)
+  await probe.wifi(f)
+  assert.deepEqual(get().phoneSamples[0],{
+    phase:'BEFORE',radio:'DENIED',discovery:'UNKNOWN',wifiBearer:'UNKNOWN',localUdp:'NOT_VERIFIED'
+  })
+  grant.authResults[0]=0
+  access.getState=()=>0
+  net.getAllNets=async()=>[]
+  await probe.radio({},f)
+  await probe.wifi(f)
+  assert.equal(get().phoneSamples[0].radio,'OFF')
+  assert.equal(get().phoneSamples[0].wifiBearer,'NOT_SEEN')
+})
+
+test('parked allowlist blocks free text, unknown fields, impossible stages and fake routes', () => {
+  const f=new Findings()
+  const secret='token=abc 12:34:56:78:9A:BC gps=34.5678 ssid=hidden 123456'
+  for (const name of Object.keys(f)) f[name]=secret
+  f.radio=f.discoverability=Outcome.Authorized
+  f.wifi=f.playback=Outcome.Public
+  f.deviceId=secret
+  const raw=model.parkedPreview('EMULATOR',[f,f,f],secret,f,secret)
+  assert.doesNotMatch(raw,/token|gps|ssid|123456|deviceId|12:34/)
+  const report=JSON.parse(raw)
+  assert.equal(report.schema,'hp.parked.1')
+  assert.equal(report.manualHeadUnit,'UNKNOWN')
+  assert.equal(report.testToneOutput,'UNKNOWN')
+  assert.equal(report.manuallyHeardInCar,'UNKNOWN')
+  assert.equal(report.carPlaySession,'UNTESTED')
+  assert.deepEqual(report.phoneSamples.map(x=>x.phase),['BEFORE','ADDING_DEVICE','AFTER'])
+  for (const samples of [[],[f,f,f,f]]) assert.throws(()=>model.parkedPreview('PHONE',samples,'LISTED',f,'YES'))
+  for (const env of ['','CAR','unknown']) assert.throws(()=>model.parkedPreview(env,[f],'LISTED',f,'YES'))
+  assert.equal(JSON.parse(model.preview(f,'EMULATOR')).schema,1)
+})
+
+test('parked manual choices cannot promote phone readings to vehicle evidence', () => {
+  const f=new Findings()
+  f.outputRoute='A2DP'
+  const get=()=>JSON.parse(model.parkedPreview('EMULATOR',[f,f,f],'MEDIA_CONNECTED',f,'YES'))
+  assert.equal(get().testToneOutput,'UNTESTED')
+  assert.equal(get().manuallyHeardInCar,'UNKNOWN')
+  f.playback=f.loopback=Outcome.Public
+  assert.equal(get().testToneOutput,'A2DP')
+  assert.equal(get().phoneSamples[2].localUdp,'ECHO_MATCH')
+  assert.equal(get().manuallyHeardInCar,'YES')
+  assert.equal(get().manualHeadUnit,'MEDIA_CONNECTED')
+  assert.equal(get().carPlaySession,'UNTESTED')
+  assert.ok(JSON.parse(model.preview(f,'EMULATOR')).carStages.every(s=>s.result==='UNTESTED'))
+})
+
+test('only the current renderer route type is reported; a query error does not cancel audio', async () => {
+  for (const [devices,expected] of [[[8],'A2DP'], [[2],'OTHER'], [[0],'UNKNOWN'], [[8,2],'MULTIPLE'], [[], 'UNKNOWN'], [null,'UNKNOWN']]) {
+    let write
+    const renderer={
+      on:(_,fn)=>{write=fn}, start:async()=>write(new ArrayBuffer(128)),
+      stop:async()=>{},release:async()=>{},
+      getCurrentOutputDevicesSync:()=>devices.map(deviceType=>({deviceType,deviceName:'forbidden'}))
+    }
+    const check=audioCheck({
+      audio:{...audio,DeviceType:{BLUETOOTH_A2DP:8,INVALID:0},createAudioRenderer:async()=>renderer},
+      setTimeout:(fn)=>setTimeout(fn,1)
+    })
+    const f=new Findings()
+    f.outputRoute='A2DP'
+    await check.run(false,{},f)
+    assert.equal(f.playback,Outcome.Public)
+    assert.equal(f.outputRoute,expected)
+    assert.doesNotMatch(model.parkedPreview('EMULATOR',[f,f,f],'FAILED',f,'NO'),/forbidden/)
+  }
+})

@@ -32,7 +32,10 @@ class AudioCheck {
     let released = true
     let started = false
     if (mic) f.capture = Outcome.Untested
-    else f.playback = Outcome.Untested
+    else {
+      f.playback = Outcome.Untested
+      f.outputRoute = 'UNKNOWN'
+    }
     try {
       if (!canIUse('SystemCapability.Multimedia.Audio.Core') ||
         (mic && !canIUse('SystemCapability.Multimedia.Audio.Capturer')) ||
@@ -80,6 +83,16 @@ class AudioCheck {
           })
           await renderer.start()
           started = true
+          // Inspect only the output type of this active stream; never request a route change.
+          if (generation === this.generation && canIUse('SystemCapability.Multimedia.Audio.Device')) {
+            try {
+              const routes = renderer.getCurrentOutputDevicesSync()
+              if (routes.length > 1) f.outputRoute = 'MULTIPLE'
+              if (routes.length === 1 && routes[0].deviceType !== audio.DeviceType.INVALID) {
+                f.outputRoute = routes[0].deviceType === audio.DeviceType.BLUETOOTH_A2DP ? 'A2DP' : 'OTHER'
+              }
+            } catch { f.outputRoute = 'UNKNOWN' }
+          }
         }
       }
       if (generation === this.generation) await this.wait()
