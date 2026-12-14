@@ -1,0 +1,9 @@
+# HyperCar setup integration · v1 source patch
+
+This is a source-level addition to the open-source HyperCar Android app, not the previous 卓易通 launcher APK. Apply on the pinned HyperCar revision `dab26c9dc12ae57f9f6422b5421d6aab0d9615bc` after the [existing HarmonyPlay patch](../hypercar-dab26c9-single-install.patch). The patch uses the upstream client API and the user's explicit grant. It makes no changes to the connection protocol, authentication, or vehicle firmware. Shizuku itself must still be installed and activated through the supported Android flow.
+
+In the car-screen source settings, the optional **HyperCar setup / HyperCar 连接助手** groups broker installation, opening the broker, checking service state, requesting access, checking Android requirements, and selecting the self-drawn UI. State is checked again before taking an action. The clipboard report contains fixed status fields and marks the car as not evaluated, not device identifiers. The in-app instructions are available in Simplified Chinese and English. See the [full bilingual instructions and parked test](../SETUP_ZH_EN.md).
+
+Validation: the new Compose panel and state code compiled using Kotlin/Compose 2.0.21, Material 3 and Android 15 reference classes. EN and Simplified Chinese resources compiled/linked using AAPT2. Six JVM tests, including upstream localization consistency, passed. The isolated harness uses the upstream Shizuku status enum and a constant adapter, not a live Shizuku service. It does not compile the entire Android app or verify installation, external display, or connection to a vehicle.
+
+**No APK is supplied.** Full car-capable packaging has additional dependency and authorized trust-material requirements. Pura X Max / HarmonyOS 7 / 卓易通 permissions and BMW wireless CarPlay remain unverified.

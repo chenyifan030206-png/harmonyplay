@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "route": null,
+  "package": {
+    "releaseSignatureVerified": false,
+    "singleInstallVerified": false
+  },
+  "field": null
+}

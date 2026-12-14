@@ -1,0 +1,384 @@
+diff --git a/app/src/main/java/io/github/hypercar/ui/screens/GuidedSetup.kt b/app/src/main/java/io/github/hypercar/ui/screens/GuidedSetup.kt
+new file mode 100644
+index 0000000..5143cdb
+--- /dev/null
++++ b/app/src/main/java/io/github/hypercar/ui/screens/GuidedSetup.kt
+@@ -0,0 +1,53 @@
++// SPDX-License-Identifier: GPL-3.0-only
++package io.github.hypercar.ui.screens
++
++import io.github.hypercar.session.StartupReadiness
++import io.github.hypercar.shizuku.ShizukuState
++
++/** A phone-side checklist, never a vehicle/session or Android-container capability verdict. */
++internal enum class SetupStep {
++    INSTALL, START, GRANT, RECHECK, SELECT, SYSTEM, COMPLETE, BUSY;
++
++    companion object {
++        fun forPhone(startup: StartupReadiness, broker: ShizukuState, busy: Boolean): SetupStep = when {
++            busy -> BUSY
++            broker == ShizukuState.NotInstalled -> INSTALL
++            broker == ShizukuState.NotRunning -> START
++            broker == ShizukuState.NotGranted -> GRANT
++            !startup.shizukuReady -> RECHECK
++            startup.source != "car_ui" -> SELECT
++            !startup.manualReady -> SYSTEM
++            else -> COMPLETE
++        }
++    }
++}
++
++/** A tap may race a broker restart, source change, or a connection started by another screen. */
++internal fun liveSetupAction(
++    visible: SetupStep,
++    startup: StartupReadiness,
++    liveBroker: ShizukuState,
++    liveSource: String?,
++    liveBusy: Boolean,
++): SetupStep? {
++    if (startup.source != liveSource || liveBusy) return null
++    if (visible !in listOf(SetupStep.INSTALL, SetupStep.START, SetupStep.GRANT, SetupStep.SELECT)) return null
++    return visible.takeIf { it == SetupStep.forPhone(startup, liveBroker, liveBusy) }
++}
++
++/** Deliberately omit free text, app/package names, IDs, logs, addresses and vehicle data. */
++internal fun phoneCheckSummary(startup: StartupReadiness, broker: ShizukuState, busy: Boolean): String {
++    val source = when (startup.source) {
++        "car_ui" -> "self"
++        "carwith", "system_carlife" -> "system"
++        null -> "none"
++        else -> "other"
++    }
++    return listOf(
++        "phone-check/1", "next=" + SetupStep.forPhone(startup, broker, busy).name,
++        "broker=" + broker.name, "source=$source", "grantSnapshot=" + startup.shizukuReady,
++        "permissionsMissing=" + startup.missingPermissions.size, "bluetooth=" + startup.bluetoothEnabled,
++        "wifi=" + startup.wifiEnabled, "location=" + startup.locationEnabled,
++        "car=not_evaluated",
++    ).joinToString(" ")
++}
+diff --git a/app/src/main/java/io/github/hypercar/ui/screens/GuidedSetupPanel.kt b/app/src/main/java/io/github/hypercar/ui/screens/GuidedSetupPanel.kt
+new file mode 100644
+index 0000000..bc00b9e
+--- /dev/null
++++ b/app/src/main/java/io/github/hypercar/ui/screens/GuidedSetupPanel.kt
+@@ -0,0 +1,121 @@
++// SPDX-License-Identifier: GPL-3.0-only
++package io.github.hypercar.ui.screens
++
++import android.content.ClipData
++import android.content.ClipboardManager
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.material3.Button
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedButton
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberUpdatedState
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.unit.dp
++import io.github.hypercar.R
++import io.github.hypercar.session.StartupReadiness
++import io.github.hypercar.shizuku.ShizukuState
++import kotlinx.coroutines.delay
++
++/**
++ * Rendered in the existing non-compact source chooser. A user gesture is required for each
++ * external action. We only refresh after a grant request; no silent requests or source changes.
++ */
++@Composable
++internal fun GuidedSetupPanel(
++    startup: StartupReadiness,
++    broker: ShizukuState,
++    busy: Boolean,
++    act: (SetupStep) -> Boolean,
++    recheck: () -> Unit,
++) {
++    val context = LocalContext.current
++    val step = SetupStep.forPhone(startup, broker, busy)
++    // Do not present Shizuku as a prerequisite for a different, already selected source.
++    var showOptional by rememberSaveable(startup.source) { mutableStateOf(false) }
++    if (startup.source != null && startup.source != "car_ui" && !showOptional) {
++        TextButton(onClick = { showOptional = true }) { Text(stringResource(R.string.hp_optional)) }
++        return
++    }
++    var help by rememberSaveable { mutableStateOf(false) }
++    var feedback by remember(step, broker) { mutableStateOf(0) }
++    var copied by remember(step, broker) { mutableStateOf(0) }
++    var pending by remember(step, broker) { mutableStateOf(false) }
++    val refreshNow by rememberUpdatedState(recheck)
++    LaunchedEffect(pending) {
++        if (pending) {
++            delay(4_000)
++            refreshNow()
++            pending = false
++            feedback = R.string.hp_grant_check
++        }
++    }
++    val explanation = when (step) {
++        SetupStep.INSTALL -> R.string.hp_install_hint
++        SetupStep.START -> R.string.hp_start_hint
++        SetupStep.GRANT -> R.string.hp_grant_hint
++        SetupStep.RECHECK -> R.string.hp_recheck_hint
++        SetupStep.SELECT -> R.string.hp_select_hint
++        SetupStep.SYSTEM -> R.string.hp_system_hint
++        SetupStep.COMPLETE -> R.string.hp_complete_hint
++        SetupStep.BUSY -> R.string.hp_busy_hint
++    }
++    val primary = when (step) {
++        SetupStep.INSTALL -> R.string.hp_install
++        SetupStep.START -> R.string.hp_start
++        SetupStep.GRANT -> R.string.hp_grant
++        SetupStep.SELECT -> R.string.hp_select
++        else -> null
++    }
++    Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
++        Text(stringResource(R.string.hp_setup), style = MaterialTheme.typography.titleSmall)
++        Text(stringResource(explanation), style = MaterialTheme.typography.bodyMedium)
++        if (primary != null) {
++            Button(onClick = {
++                if (!pending) {
++                    feedback = 0
++                    if (!act(step)) {
++                        feedback = R.string.hp_action_unavailable
++                        recheck()
++                    } else if (step == SetupStep.GRANT) {
++                        pending = true
++                    }
++                }
++            }, enabled = !pending, modifier = Modifier.fillMaxWidth()) {
++                Text(stringResource(if (pending) R.string.hp_pending else primary))
++            }
++        }
++        if (feedback != 0) Text(stringResource(feedback), style = MaterialTheme.typography.bodySmall)
++        if (!busy) {
++            OutlinedButton(onClick = { feedback = 0; recheck() }, enabled = !pending,
++                modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.hp_recheck)) }
++        }
++        TextButton(onClick = { help = !help }) {
++            Text(stringResource(if (help) R.string.hp_less else R.string.hp_more))
++        }
++        if (help) {
++            Text(stringResource(R.string.hp_steps), style = MaterialTheme.typography.bodySmall)
++            Text(stringResource(R.string.hp_compat), style = MaterialTheme.typography.bodySmall)
++            val summary = phoneCheckSummary(startup, broker, busy)
++            Text(summary, style = MaterialTheme.typography.bodySmall)
++            OutlinedButton(onClick = {
++                copied = if (runCatching {
++                        val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
++                        clipboard.setPrimaryClip(ClipData.newPlainText("phone-check", summary))
++                    }.isSuccess) R.string.hp_copied else R.string.hp_copy_failed
++            }, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.hp_copy)) }
++            if (copied != 0) Text(stringResource(copied), style = MaterialTheme.typography.bodySmall)
++        }
++    }
++}
+diff --git a/app/src/main/java/io/github/hypercar/ui/screens/SettingsScreen.kt b/app/src/main/java/io/github/hypercar/ui/screens/SettingsScreen.kt
+index 85f34c0..863be76 100644
+--- a/app/src/main/java/io/github/hypercar/ui/screens/SettingsScreen.kt
++++ b/app/src/main/java/io/github/hypercar/ui/screens/SettingsScreen.kt
+@@ -1525,32 +1525,23 @@ fun CarSourceSection(
+                 CallAudioSwitch(current, connected, shizukuReadyForSwitches)
+             }
+             Spacer(Modifier.height(8.dp))
+-            if (shizukuReadyForSwitches) {
+-                CapsuleButton(if (current == "car_ui") stringResource(R.string.phone_hypercar_interface_selected) else stringResource(R.string.phone_select_hypercar_interface),
+-                    onClick = { selectSource("car_ui") }, enabled = !connected,
+-                    modifier = Modifier.fillMaxWidth(), filled = current == "car_ui")
+-            } else {
+-                Text(when (shizukuState) {
+-                    ShizukuState.NotInstalled -> stringResource(R.string.phone_shizuku_setup_steps)
+-                    ShizukuState.NotRunning -> stringResource(R.string.phone_shizuku_start_instructions)
+-                    ShizukuState.NotGranted -> stringResource(R.string.phone_shizuku_grant_instructions)
+-                    ShizukuState.Ready -> stringResource(R.string.phone_authorized_refreshing_status)
+-                }, color = AmberWarning, style = MaterialTheme.typography.bodySmall)
+-                Spacer(Modifier.height(8.dp))
+-                CapsuleButton(when (shizukuState) {
+-                    ShizukuState.NotInstalled -> stringResource(R.string.phone_download_shizuku)
+-                    ShizukuState.NotRunning -> stringResource(R.string.phone_open_shizuku)
+-                    ShizukuState.NotGranted -> stringResource(R.string.phone_request_shizuku_authorization)
+-                    ShizukuState.Ready -> stringResource(R.string.phone_check_authorization_again)
+-                }, onClick = {
+-                    when (shizukuState) {
+-                        ShizukuState.NotInstalled -> ShizukuTools.openShizukuSite(ctx)
+-                        ShizukuState.NotRunning -> ShizukuTools.openShizukuApp(ctx)
+-                        ShizukuState.NotGranted -> ShizukuTools.requestPermissionIfNeeded()
+-                        ShizukuState.Ready -> onRefreshSetup()
++            GuidedSetupPanel(
++                startup = startup,
++                broker = shizukuState,
++                busy = connected || HyperCarRepo.hasCurrentSession,
++                act = { visible ->
++                    val liveSource = SettingsStore.carSource.takeIf { SettingsStore.carSourceSelected }
++                    when (liveSetupAction(visible, startup, ShizukuTools.status.value, liveSource,
++                        connectedNow || HyperCarRepo.hasCurrentSession)) {
++                        SetupStep.INSTALL -> { ShizukuTools.openShizukuSite(ctx); true }
++                        SetupStep.START -> ShizukuTools.openShizukuApp(ctx)
++                        SetupStep.GRANT -> { ShizukuTools.requestPermissionIfNeeded(); true }
++                        SetupStep.SELECT -> { selectSource("car_ui"); true }
++                        else -> false
+                     }
+-                }, modifier = Modifier.fillMaxWidth(), enabled = !connected)
+-            }
++                },
++                recheck = { ShizukuTools.refresh(ctx); onRefreshSetup() },
++            )
+             Spacer(Modifier.height(16.dp))
+             HorizontalDivider(color = StrokeGlass.copy(alpha = 0.5f))
+             Spacer(Modifier.height(16.dp))
+diff --git a/app/src/main/res/values-b+zh+Hans/hp_setup.xml b/app/src/main/res/values-b+zh+Hans/hp_setup.xml
+new file mode 100644
+index 0000000..423043d
+--- /dev/null
++++ b/app/src/main/res/values-b+zh+Hans/hp_setup.xml
+@@ -0,0 +1,28 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="hp_optional">可选：配置自绘车机 UI</string>
++    <string name="hp_setup">HyperCar 连接助手</string>
++    <string name="hp_install">获取 Shizuku</string>
++    <string name="hp_start">打开 Shizuku</string>
++    <string name="hp_grant">申请授权</string>
++    <string name="hp_select">选择自绘车机 UI</string>
++    <string name="hp_pending">等待授权结果…</string>
++    <string name="hp_recheck">重新检查</string>
++    <string name="hp_more">操作说明</string>
++    <string name="hp_less">收起说明</string>
++    <string name="hp_copy">复制检查结果</string>
++    <string name="hp_copied">已复制手机检查结果，不含车机数据。</string>
++    <string name="hp_copy_failed">无法写入剪贴板，可直接查看下方结果。</string>
++    <string name="hp_action_unavailable">设置状态已变化，或应用无法打开。请确认两款应用处于同一个安卓环境。</string>
++    <string name="hp_install_hint">1/4 · 当前环境没有检测到 Shizuku。使用自绘界面时，需将它和 HyperCar 安装在同一个安卓环境。</string>
++    <string name="hp_start_hint">2/4 · 检测到了 Shizuku，但当前无法连接它的服务。请在 Shizuku 中启动后返回。</string>
++    <string name="hp_grant_hint">3/4 · 已检测到服务，尚未确认授权。请查看 HyperCar 的授权提示。</string>
++    <string name="hp_grant_check">还没有确认授权。若未弹窗，先在 Shizuku 的已授权应用列表里核对，再重试。</string>
++    <string name="hp_recheck_hint">正在核对最新授权，暂不切换画面来源。</string>
++    <string name="hp_select_hint">4/4 · 已确认授权。点下方按钮改用自绘界面，不会自动切换。</string>
++    <string name="hp_system_hint">自绘界面已选。请在首页检查必需权限、蓝牙和 Wi-Fi。</string>
++    <string name="hp_complete_hint">手机设置完成。请在首页核对车机档案；是否连接成功，还要看车机是否实际出画。</string>
++    <string name="hp_busy_hint">当前会话进行中，请先停止再更改授权或画面来源。</string>
++    <string name="hp_steps">停车后使用可信 Wi-Fi。在 Shizuku 点「配对」，再进入安卓系统的「无线调试 → 使用配对码配对设备」。将配对码填入 Shizuku 通知，点「启动」，返回本页并核对 HyperCar 授权提示。重启手机后需重新启动服务。不要分享配对码。</string>
++    <string name="hp_compat">仅适用于安卓环境。Pura X Max 能在卓易通打开 APK，不代表支持安卓无线调试或 Shizuku 服务。若这两项不可用，到此停止。华为 HiCar 不能代替车机的无线 CarPlay 接收功能。</string>
++</resources>
+diff --git a/app/src/main/res/values/hp_setup.xml b/app/src/main/res/values/hp_setup.xml
+new file mode 100644
+index 0000000..9135774
+--- /dev/null
++++ b/app/src/main/res/values/hp_setup.xml
+@@ -0,0 +1,28 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="hp_optional">Set up optional self-drawn UI</string>
++    <string name="hp_setup">HyperCar setup</string>
++    <string name="hp_install">Get Shizuku</string>
++    <string name="hp_start">Open Shizuku</string>
++    <string name="hp_grant">Request access</string>
++    <string name="hp_select">Select self-drawn UI</string>
++    <string name="hp_pending">Waiting for approval…</string>
++    <string name="hp_recheck">Recheck</string>
++    <string name="hp_more">Instructions</string>
++    <string name="hp_less">Hide instructions</string>
++    <string name="hp_copy">Copy checks</string>
++    <string name="hp_copied">Phone checks copied. No vehicle data included.</string>
++    <string name="hp_copy_failed">Could not write to the clipboard. Read the checks below.</string>
++    <string name="hp_action_unavailable">The setup changed or the app could not open. Check that both apps are in the same Android environment.</string>
++    <string name="hp_install_hint">1/4 · Shizuku is not visible here. For the self-drawn UI, install it in the same Android environment as HyperCar.</string>
++    <string name="hp_start_hint">2/4 · Shizuku is visible but its service is not connected. Start it in Shizuku and return here.</string>
++    <string name="hp_grant_hint">3/4 · The service is visible but access is unconfirmed. Check the prompt for HyperCar.</string>
++    <string name="hp_grant_check">Access is still unconfirmed. If no prompt appeared, check authorized apps in Shizuku before retrying.</string>
++    <string name="hp_recheck_hint">Refreshing access. Do not switch sources yet.</string>
++    <string name="hp_select_hint">4/4 · Access confirmed. Select the self-drawn UI to use it instead of the previous source.</string>
++    <string name="hp_system_hint">Self-drawn UI selected. Check required permissions, Bluetooth and Wi-Fi on Home.</string>
++    <string name="hp_complete_hint">Phone setup complete. Check the vehicle profile on Home. A connection still needs to be confirmed on the display.</string>
++    <string name="hp_busy_hint">Stop the current session before changing access or the source.</string>
++    <string name="hp_steps">While parked, use a trusted Wi-Fi network. In Shizuku tap Pairing, then choose Pair device with pairing code under Android Wireless debugging. Enter the code in the Shizuku notification. Start Shizuku, return and approve the HyperCar request. Restart the service after a reboot. Never share the code.</string>
++    <string name="hp_compat">Android only. On Pura X Max, opening APKs in 卓易通 does not establish Android debugging or Shizuku access. If those functions are unavailable, stop here. Huawei HiCar is not a substitute for a wireless CarPlay receiver.</string>
++</resources>
+diff --git a/app/src/test/java/io/github/hypercar/ui/screens/GuidedSetupTest.kt b/app/src/test/java/io/github/hypercar/ui/screens/GuidedSetupTest.kt
+new file mode 100644
+index 0000000..b91837d
+--- /dev/null
++++ b/app/src/test/java/io/github/hypercar/ui/screens/GuidedSetupTest.kt
+@@ -0,0 +1,71 @@
++// SPDX-License-Identifier: GPL-3.0-only
++package io.github.hypercar.ui.screens
++
++import io.github.hypercar.session.StartupReadiness
++import io.github.hypercar.shizuku.ShizukuState
++import org.junit.Assert.*
++import org.junit.Test
++
++class GuidedSetupTest {
++    private val initial = StartupReadiness(null)
++    private val granted = initial.copy(shizukuReady = true)
++    private val ready = granted.copy(source = "car_ui")
++
++    @Test fun noPrematureSuccessWhileApprovingAndReturning() {
++        val sequence = listOf(
++            Triple(initial, ShizukuState.NotInstalled, SetupStep.INSTALL),
++            Triple(initial, ShizukuState.NotRunning, SetupStep.START),
++            Triple(initial, ShizukuState.NotGranted, SetupStep.GRANT),
++            Triple(initial, ShizukuState.Ready, SetupStep.RECHECK),
++            Triple(granted, ShizukuState.Ready, SetupStep.SELECT),
++            Triple(ready.copy(wifiEnabled = false), ShizukuState.Ready, SetupStep.SYSTEM),
++            Triple(ready, ShizukuState.Ready, SetupStep.COMPLETE),
++            Triple(ready, ShizukuState.NotRunning, SetupStep.START),
++        )
++        for ((phone, broker, next) in sequence) {
++            assertEquals(next, SetupStep.forPhone(phone, broker, false))
++            assertEquals(SetupStep.BUSY, SetupStep.forPhone(phone, broker, true))
++        }
++    }
++
++    @Test fun everyUserActionRejectsAStaleBrokerSourceOrSession() {
++        val cases = listOf(
++            Triple(initial, ShizukuState.NotInstalled, SetupStep.INSTALL),
++            Triple(initial, ShizukuState.NotRunning, SetupStep.START),
++            Triple(initial, ShizukuState.NotGranted, SetupStep.GRANT),
++            Triple(granted, ShizukuState.Ready, SetupStep.SELECT),
++        )
++        for ((phone, broker, tap) in cases) {
++            assertEquals(tap, liveSetupAction(tap, phone, broker, null, false))
++            for (other in ShizukuState.entries.filter { it != broker }) {
++                assertNull(liveSetupAction(tap, phone, other, null, false))
++            }
++            assertNull(liveSetupAction(tap, phone, broker, null, true))
++            assertNull(liveSetupAction(tap, phone, broker, "system_carlife", false))
++        }
++    }
++
++    @Test fun passiveStatesCannotDispatchOrClaimVehicleSuccess() {
++        for (step in listOf(SetupStep.COMPLETE, SetupStep.RECHECK, SetupStep.SYSTEM, SetupStep.BUSY)) {
++            assertNull(liveSetupAction(step, ready, ShizukuState.Ready, ready.source, false))
++        }
++        assertTrue(phoneCheckSummary(ready, ShizukuState.Ready, false).endsWith("car=not_evaluated"))
++    }
++
++    @Test fun missingPermissionsAndRadiosAlwaysBlockCompletion() {
++        for (phone in listOf(ready.copy(missingPermissions = listOf("nearby")),
++            ready.copy(locationEnabled = false), ready.copy(bluetoothEnabled = false),
++            ready.copy(wifiEnabled = false))) {
++            assertEquals(SetupStep.SYSTEM, SetupStep.forPhone(phone, ShizukuState.Ready, false))
++        }
++        assertEquals(SetupStep.SELECT, SetupStep.forPhone(ready.copy(source = "carwith"), ShizukuState.Ready, false))
++    }
++
++    @Test fun summaryHasNoFreeTextOrIdentity() {
++        val sample = ready.copy(source = "private-device", missingPermissions = listOf("private-place"))
++        val text = phoneCheckSummary(sample, ShizukuState.Ready, false)
++        assertFalse(text.contains("private"))
++        assertEquals("phone-check/1 next=SELECT broker=Ready source=other grantSnapshot=true " +
++            "permissionsMissing=1 bluetooth=true wifi=true location=true car=not_evaluated", text)
++    }
++}

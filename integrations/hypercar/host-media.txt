@@ -1,0 +1,4 @@
+packet parity and ownership: 504 cases PASS
+8192 B/frame | before 24865336 B | after 12529600 B | 49.61% fewer bytes allocated
+32768 B/frame | before 98593200 B | after 49393600 B | 49.90% fewer bytes allocated
+131072 B/frame | before 393436376 B | after 196849600 B | 49.97% fewer bytes allocated
