@@ -10,7 +10,7 @@ const initial = () => JSON.parse(preview(new Findings(), 'EMULATOR'))
 test('separate Stage entry, no signing material, SDK target', () => {
   const app = json('AppScope/app.json5').app
   assert.equal(app.bundleName,'com.chenyifan.harmonyplay.nativeprobe')
-  assert.equal(app.versionName,'0.2.4')
+  assert.equal(app.versionName,'0.2.5')
   assert.deepEqual(json('build-profile.json5').app.signingConfigs,[])
   assert.equal(json('build-profile.json5').app.products[0].targetSdkVersion,'26.0.1')
   assert.equal(json('entry/src/main/module.json5').module.mainElement,'EntryAbility')

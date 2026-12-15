@@ -7,6 +7,7 @@ import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createConnection } from 'node:net'
 import * as core from '../entry/src/main/ets/probe/Handoff.ts'
+import * as linkFamily from '../entry/src/main/ets/probe/LinkFamily.ts'
 
 const source = readFileSync(new URL('../entry/src/main/ets/probe/WifiHandoff.ets', import.meta.url), 'utf8')
 const code = stripTypeScriptTypes(source.replace(/^import .*$/gm, '').replace(/^export /gm,''), {mode:'transform'})
@@ -22,7 +23,7 @@ function fixture() {
   const obs = { binds:0, closed:0, sent:0, connect:0, handles:0, listeners:hooks }
   const cellular = { netId:101 }
   const wlan = { netId:102, bindSocket: async tcp => {assert.equal(tcp, channel);obs.binds++} }
-  const props = { linkAddresses:[{ address:{address:local}, prefixLength:24 }], routes:[{ hasGateway:true, gateway:{address:gateway} }] }
+  const props = { interfaceName:'wifi_synthetic', linkAddresses:[{ address:{address:local}, prefixLength:24 }], routes:[{ interface:'wifi_synthetic', destination:{address:{address:'0.0.0.0'},prefixLength:0}, hasGateway:true, gateway:{address:gateway} }] }
   const net = {
     NetBearType:{BEARER_WIFI:1, BEARER_CELLULAR:0},getDefaultNet:async()=>cellular,
     getAllNets:async()=>{obs.handles++;return [cellular,wlan]},
@@ -36,7 +37,7 @@ function fixture() {
     connect:async opt=>{assert.equal(opt.address.port,core.PEER_PORT);obs.connect++},
     send:async ({data})=>{assert.equal(data.byteLength,1156);obs.sent++}
   }
-  const service=runInNewContext(code + '\nhandoff', { ...core, net, socket:{constructTCPSocketInstance:()=>channel},setTimeout,clearTimeout })
+  const service=runInNewContext(code + '\nhandoff', { ...core, ...linkFamily, net, socket:{constructTCPSocketInstance:()=>channel},setTimeout,clearTimeout })
   const begin=(observer=false,ip=host,marker=token)=>new Promise(resolve=>{
     service.begin(observer,ip,marker,info=>{obs.note=info},(msg,log)=>{resolve(JSON.parse(log.preview('PHONE','ACCEPTED','NOT_QUERIED')))})
   })
@@ -70,7 +71,7 @@ test('phone window binds only a socket even with cellular default; no payload or
   await wait()
   f.service.stop(false)
   const result=await done
-  assert.deepEqual(entries(result),['START','ROUTE_CELLULAR','WIFI_ADDRESS_SEEN','WIFI_SOCKET_BOUND','USER_STOP'])
+  assert.deepEqual(entries(result),['START','ROUTE_CELLULAR','WIFI_ADDRESS_SEEN','V6_LL_SOURCE_NOT_SEEN','V6_LL_ONLINK_ROUTE_NOT_SEEN','V6_OTHER_SOURCE_NOT_SEEN','V6_LL_WAIT_SOURCE','WIFI_SOCKET_BOUND','USER_STOP'])
   assert.equal(f.obs.binds,1)
   assert.equal(f.obs.connect+f.obs.sent,0)
   assert.equal(f.obs.closed,1)
@@ -219,7 +220,7 @@ test('visible page entry wires to real panel actions; run observer, preview, res
 test('all panel windows terminate on time and never promote a stale callback',async()=>{
   const timers=new Map()
   let number=0
-  const service=runInNewContext(code+'\nhandoff',{...core,net:{getAllNets:()=>new Promise(()=>{})},
+  const service=runInNewContext(code+'\nhandoff',{...core,...linkFamily,net:{getAllNets:()=>new Promise(()=>{})},
     setTimeout:(fn,ms)=>{timers.set(++number,{fn,ms});return number},clearTimeout:id=>timers.delete(id)})
   for(const [observer,ms,expected] of [[true,4000,'SAMPLE_TIMEOUT'],[true,60000,'WINDOW_END'],[false,8000,'PEER_TIMEOUT']]){
     const result=[]
@@ -232,10 +233,10 @@ test('all panel windows terminate on time and never promote a stale callback',as
     timers.clear()
   }
 })
-test('204 release labels, two-layer resources and the drill remain separate from vehicle stages',()=>{
+test('205 release labels, two-layer resources and the drill remain separate from vehicle stages',()=>{
   const read=p=>readFileSync(new URL('../'+p,import.meta.url))
   const {app}=JSON.parse(read('AppScope/app.json5'))
-  assert.deepEqual([app.versionCode,app.versionName,app.icon,app.vendor],[204,'0.2.4','$media:linkprobe_layered','LinkProbe'])
+  assert.deepEqual([app.versionCode,app.versionName,app.icon,app.vendor],[205,'0.2.5','$media:linkprobe_layered','LinkProbe'])
   assert.equal(JSON.parse(read('entry/src/main/module.json5')).module.abilities[0].icon,app.icon)
   assert.equal(JSON.parse(read('entry/src/main/module.json5')).module.abilities[0].startWindowIcon,'$media:linkprobe_foreground')
   assert.equal(JSON.parse(read('AppScope/resources/base/element/string.json')).string[0].value,'连测匣')
@@ -250,4 +251,65 @@ test('204 release labels, two-layer resources and the drill remain separate from
   }
   assert.doesNotMatch(source,/setAppNet|getScanInfos|\bssid\b|sppConnect|console\.|\.send\(.*(?:code|ip)/i)
   assert.equal((source.match(/tcp\.connect\(/g)||[]).length,1)
+})
+
+const {LinkFamily,LinkFamilyTracker,RouteSample}=linkFamily
+const wifi='wifi_synthetic'
+const feRoute=(iface=wifi,via=false,excluded=false,address='fe80::',bits=64)=>new RouteSample(address,bits,iface,via,excluded)
+
+test('IPv4 socket bind, other global IPv6 or a default IPv6 route do not authorize a link-local peer',()=>{
+  const v6Default=new RouteSample('::',0,wifi,true,false)
+  const own=['192.168.88.7','2001:db8::8','::','::1','ff02::1']
+  const l=new LinkFamily(wifi,own,[v6Default,feRoute()])
+  assert.equal(l.status(),'V6_LL_WAIT_SOURCE')
+  assert.equal(l.supportingV6,'V6_OTHER_SOURCE_SEEN')
+  assert.equal(l.peerRoute('fe80::11%wifi_synthetic',true),'V6_LL_WAIT_SOURCE')
+})
+test('candidate is fail-closed for absent link information, off-link routes, wrong scope or another network',()=>{
+  assert.equal(new LinkFamily('', ['fe80::8'], [feRoute()]).status(),'V6_LL_WAIT_INTERFACE')
+  assert.equal(new LinkFamily(wifi, ['fe80::8'], []).status(),'V6_LL_WAIT_ROUTE_UNKNOWN')
+  assert.equal(new LinkFamily(wifi, ['fe80::8%other'], [feRoute()]).status(),'V6_LL_WAIT_SOURCE_SCOPE')
+  for (const route of [feRoute('other'),feRoute(wifi,true),feRoute(wifi,false,true),feRoute(wifi,false,false,'::',0)]) {
+    assert.equal(new LinkFamily(wifi,['fe80::8'],[route]).status(),'V6_LL_WAIT_ONLINK_ROUTE')
+  }
+  const now=new LinkFamily(wifi, ['fe80::8'], [feRoute()])
+  assert.equal(now.peerRoute('fe80::11',false),'UNVERIFIED_PEER')
+  assert.equal(now.peerRoute('fe80::11%other',true),'WRONG_PEER_SCOPE')
+  assert.equal(now.peerRoute('FE80:0:0:0:0000:0000:0000:0008',true),'SELF_ADDRESS')
+  assert.equal(now.peerRoute('fe91::11',true),'NO_MATCHING_ONLINK_ROUTE')
+  for(const addr of ['fe80::::11','fc80::9','::','fe80::a:b:c:d:e:f:g:h','fe80::12345']) {
+    assert.equal(now.peerRoute(addr,true),'NOT_LINK_LOCAL_PEER')
+  }
+  assert.equal(now.peerRoute('fe80::11%'+wifi,true),'ELIGIBLE_NOT_CONNECTED')
+  const exclusion=new LinkFamily(wifi,['fe80::8'], [feRoute(),feRoute(wifi,false,true,'fe80::11',128)])
+  assert.equal(exclusion.peerRoute('fe80::11',true),'PEER_ROUTE_EXCLUDED')
+})
+
+test('readiness is trackable only on the same live handle and interface',()=>{
+  const t=new LinkFamilyTracker()
+  assert.equal(t.next(103,wifi,'V6_LL_WAIT_SOURCE'),'')
+  assert.equal(t.next(103,wifi,'V6_LL_LOCAL_CANDIDATE'),'V6_LL_SAME_NETWORK_READY_LATE')
+  assert.equal(t.next(103,wifi,'V6_LL_WAIT_ONLINK_ROUTE'),'V6_LL_SAME_NETWORK_READINESS_LOST')
+  assert.equal(t.next(103,'new_if','V6_LL_LOCAL_CANDIDATE'),'V6_LL_NETWORK_EPOCH_CHANGED')
+  assert.equal(t.next(104,'new_if','V6_LL_LOCAL_CANDIDATE'),'V6_LL_NETWORK_EPOCH_CHANGED')
+  t.next(0,'','')
+  assert.equal(t.next(104,'new_if','V6_LL_LOCAL_CANDIDATE'),'')
+})
+
+test('same Wi-Fi starts IPv4-only, late IPv6 is observed locally; never dials or promotes car state',async()=>{
+  const f=fixture()
+  const done=f.begin(true)
+  await wait()
+  f.props.linkAddresses.push({address:{address:'fe80::8'},prefixLength:64})
+  f.props.routes.push({interface:wifi,hasGateway:false,destination:{address:{address:'fe80::'},prefixLength:64}})
+  await new Promise(resolve=>setTimeout(resolve,1050))
+  f.service.stop(false)
+  const r=await done
+  const s=entries(r)
+  assert.ok(s.indexOf('WIFI_SOCKET_BOUND') > s.indexOf('V6_LL_WAIT_SOURCE'))
+  assert.ok(s.indexOf('V6_LL_SAME_NETWORK_READY_LATE') > s.indexOf('WIFI_SOCKET_BOUND'))
+  assert.equal(r.carPlaySession,'UNTESTED')
+  assert.equal(f.obs.sent+f.obs.connect,0)
+  assert.equal(f.obs.binds,1)
+  assert.doesNotMatch(JSON.stringify(r),/fe80|wifi_synthetic/i)
 })

@@ -62,6 +62,60 @@ class TestReadOnly(unittest.TestCase):
         self.assertFalse(peer.receive_one(client, b'00000001'))
         self.assertEqual(client.seen, [b'LPH100000001'])
 
+    def test_glued_attempt_recognizes_recovery_then_blocked_ipv6(self):
+        blocks = [
+            'CAR-WIFI-RESUME: attempt=71 trigger=manual skipped=target_not_selected',
+            'HS#7 +1ms attempt=71 iap2 link ready',
+            'HS#7 +3ms attempt=71 RFCOMM close EOF local_cancel=false',
+            'HS#8 +4ms attempt=71 iap2 link ready',
+            'HS#8 +5ms attempt=71 iap2 rx=0x4301 airPlayPort=32113 ips=[fe91::116]',
+            'WIFI-JOIN: attempt=71 request_id=synthetic_contact callback=unavailable',
+            'WIFI-JOIN: attempt=71 request_id=synthetic_contact callback=available',
+            'WIFI-JOIN: attempt=71 request_id=x callback=link_properties v4_count=1 v6_count=0',
+            'WIFI +17ms ✓ 已绑定车机网络：if=synthetic2 ipv4=[192.168.43.7/24] ipv6=0',
+            'NET: 控制 socket 失败 network=#101 fe91::116%synthetic2:32113 SocketException: ENETUNREACH；if=synthetic2 ipv4=[192.168.43.7/24] ipv6=0',
+            'CTRL-DIAG: mDNS 注册成功 attempt=71',
+            'ATTEMPT#71 source=manual outcome=FAILED last=CTRL_REGISTERED record=false invite=false reason=unreachable',
+            'WIFI-LOST: attempt=71'
+        ]
+        raw = ''.join('10:00:%02d.000  %s' % (i, line) for i, line in enumerate(blocks))
+        report = hc.compact([raw])
+        self.assertEqual(report['handshakeCount'], 2)
+        self.assertEqual(report['evidence'], 'BOUND_WIFI_V4_WITHOUT_V6_SOURCE_AT_SCOPED_CONTROL_FAILURE')
+        self.assertEqual(report['lastEvidence'], 'LOCAL_CTRL_REGISTERED_NOT_PEER_INVITE')
+        self.assertEqual(report['nextEvidence'], 'SAME_NETWORK_REACHABLE_ENDPOINT_OR_VALIDATED_PEER_INVITATION')
+        self.assertEqual(report['events'][-1], 'REQUEST_LOST')
+        self.assertNotIn('PEER_CTRL_INVITE_REPORTED', report['events'])
+        for secret in ('synthetic2','192.168.43.7','fe91::116','synthetic_contact','10:00'):
+            self.assertNotIn(secret, str(report))
+
+    def test_fifo_do_not_equate_closed_bt_and_wifi_loss_or_separate_attempts(self):
+        err = 'NET: 控制 socket 失败 network=#110 [fe80::5%fake]:88 IOException ENETUNREACH ipv4=[192.168.99.4/24] ipv6=0'
+        bind = 'WIFI +10ms ✓ 已绑定车机网络：一条合成记录'
+        self.assertEqual(hc.compact([bind,err])['evidence'],
+            'BOUND_WIFI_V4_WITHOUT_V6_SOURCE_AT_SCOPED_CONTROL_FAILURE')
+        self.assertNotIn('NO_V6', hc.compact([err,bind])['evidence'])
+        self.assertNotIn('NO_V6', hc.compact([bind,err.replace('%fake','')])['evidence'])
+        self.assertEqual(hc.compact([bind,err,'ATTEMPT#1 outcome=FAILED','ATTEMPT#2 outcome=FAILED'])['evidence'],
+            'MULTIPLE_ATTEMPTS_OR_HISTORY')
+        self.assertEqual(hc.compact(['===== 上次运行（进程重启/崩溃前）最后 88 行 =====',bind])['lastEvidence'],
+            'SELECT_ONE_ATTEMPT_WITHOUT_HISTORY')
+
+    def test_short_excerpt_does_not_prove_wifi_failure_or_peer_rejection(self):
+        result=hc.compact([
+            'iap2 0x1d01 可选消息声明：StartHID(0x6800)=未知 CarPlayStartSession(0x4301)=会发',
+            'iap2 0x1d01 协议代际：请求 WiFi 配置(0x5702)=不收 回 WiFi 配置(0x5703)=不发',
+            'iap2 tx=0xaa02 certificate-chain=verified privately-listed',
+            'iap2 rx=0xaa03 signature=verified',
+            'MFi RFCOMM written id=0xaa05',
+            'PHASE MFI_EXCHANGE -> EA_AND_HID previousElapsed=9ms',
+            '\ufffd'
+        ])
+        self.assertEqual(result['lastEvidence'], 'EA_HID_PHASE_ENTERED')
+        self.assertEqual(result['evidence'], 'INPUT_TRUNCATED_OR_DAMAGED')
+        self.assertNotIn('ENDPOINT_REPORTED', result['events'])
+        self.assertNotIn('privately-listed', str(result))
+
 
 if __name__ == '__main__':
     unittest.main()

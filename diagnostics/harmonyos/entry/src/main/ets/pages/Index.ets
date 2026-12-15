@@ -271,7 +271,7 @@ struct Index {
     Scroll() {
       Column({ space: 12 }) {
         Text('连测匣').fontSize(23).fontWeight(FontWeight.Bold).fontColor('#13294B').width('100%')
-        Text('0.2.4 ｜ 驻车检查与独立测试台，不发起车机投屏。').probeDetail()
+        Text('0.2.5 ｜ 驻车检查与独立测试台，不发起车机投屏。').probeDetail()
         HandoffPanel()
         this.parkedPanel()
         Column({ space: 9 }) {

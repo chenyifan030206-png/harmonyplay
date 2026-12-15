@@ -18,7 +18,7 @@ for (const name of ['.gitignore','AppScope/app.json5','AppScope/resources/base/m
   'entry/src/main/resources/base/profile/main_pages.json','entry/src/main/resources/base/element/string.json',
   'entry/src/main/resources/base/element/color.json','entry/src/main/ets/EntryAbility.ets',
   'entry/src/main/ets/pages/Index.ets','entry/src/main/ets/pages/HandoffPanel.ets',
-  'entry/src/main/ets/probe/WifiHandoff.ets','entry/src/main/ets/probe/Handoff.ts','entry/src/main/ets/probe/Observations.ts',
+  'entry/src/main/ets/probe/WifiHandoff.ets','entry/src/main/ets/probe/Handoff.ts','entry/src/main/ets/probe/LinkFamily.ts','entry/src/main/ets/probe/Observations.ts',
   'entry/src/main/ets/probe/NativeProbes.ets','entry/src/main/ets/probe/AudioCheck.ets','tools/cloud-build.sh']) {
   copy(name)
 }
@@ -35,7 +35,7 @@ const project = {
 const profile = {apiType:'stageMode',targets:[{name:'default'}],buildOption:{
   externalNativeOptions:{path:'./src/main/cpp/CMakeLists.txt', arguments:'',cppFlags:''}
 }}
-const pkg = {name:'entry',version:'0.2.4',dependencies:{'libhpcodec.so':'file:./src/main/cpp/types/hpcodec'}}
+const pkg = {name:'entry',version:'0.2.5',dependencies:{'libhpcodec.so':'file:./src/main/cpp/types/hpcodec'}}
 for (const [path,obj] of [['build-profile.json5',project],['entry/build-profile.json5',profile],['entry/oh-package.json5',pkg]]) {
   writeFileSync(join(out,path),JSON.stringify(obj,null,2)+'\n')
 }

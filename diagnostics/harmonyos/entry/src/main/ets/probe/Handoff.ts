@@ -69,7 +69,12 @@ const allowed: string[] = [
   'WIFI_SOCKET_BOUND','ROUTE_CHANGED','CLOSE_FAILED','WINDOW_END','INTERRUPTED','USER_STOP',
   'PEER_REJECTED','TCP_CONNECTED','TCP_FAILED','PEER_MISMATCH','PEER_MATCH',
   'FRAME_WRITE_FAILED','BENCH_FRAME_WRITTEN','BENCH_ACK_MATCH','ACK_MISMATCH','PEER_CLOSED',
-  'PEER_TIMEOUT','SOCKET_ERROR','CHECK_FAILED'
+  'PEER_TIMEOUT','SOCKET_ERROR','CHECK_FAILED',
+  'V6_LL_EVIDENCE_UNKNOWN','V6_LL_WAIT_SOURCE','V6_LL_WAIT_SOURCE_SCOPE','V6_LL_WAIT_INTERFACE',
+  'V6_LL_WAIT_ROUTE_UNKNOWN','V6_LL_WAIT_ONLINK_ROUTE','V6_LL_LOCAL_CANDIDATE','V6_LL_NETWORK_EPOCH_CHANGED',
+  'V6_LL_SAME_NETWORK_READY_LATE','V6_LL_SAME_NETWORK_READINESS_LOST',
+  'V6_LL_SOURCE_SEEN','V6_LL_SOURCE_WRONG_SCOPE','V6_LL_SOURCE_NOT_SEEN','V6_OTHER_SOURCE_SEEN',
+  'V6_OTHER_SOURCE_NOT_SEEN','V6_LL_ONLINK_ROUTE_SEEN','V6_LL_ONLINK_ROUTE_NOT_SEEN','V6_LL_ROUTE_UNKNOWN'
 ]
 export class HandoffLog {
   private records: string[] = []
@@ -90,6 +95,15 @@ export class HandoffLog {
     const saw = (code: string): boolean => this.records.some((v: string) => v.endsWith(':' + code))
     if (saw('WIFI_NO_LONGER_VISIBLE') || saw('HANDLE_CHANGED') || saw('ROUTE_CHANGED')) {
       return '观察中 Wi-Fi 可见性、句柄或地址有变化。可对照原应用同一轮的入网与丢失记录。'
+    }
+    if (saw('V6_LL_SAME_NETWORK_READINESS_LOST')) {
+      return '同一 Wi-Fi 的 IPv6 链路本地条件后来消失。需按记录核对发生时间。'
+    }
+    if (saw('V6_LL_SAME_NETWORK_READY_LATE')) {
+      return '同一 Wi-Fi 后来补齐 IPv6 链路本地条件；未验证目标或实际可达性。'
+    }
+    if (saw('WIFI_SOCKET_BOUND') && saw('V6_LL_WAIT_SOURCE') && !saw('V6_LL_LOCAL_CANDIDATE')) {
+      return 'IPv4 套接字可绑定，但本轮未见 IPv6 链路本地源地址；不能用此前者证明 IPv6 端点可达。'
     }
     if (saw('WIFI_SOCKET_BOUND')) {
       return '本轮有 Wi-Fi 套接字绑定成功。还需原应用的入网日志，才能判断它请求的网络是否相同。'
@@ -115,7 +129,7 @@ export class HandoffLog {
 }
 class HandoffReport {
   schema: string = 'linkprobe.handoff.1'
-  build: number = 204
+  build: number = 205
   environmentDeclared: string
   mode: string
   events: string[]
