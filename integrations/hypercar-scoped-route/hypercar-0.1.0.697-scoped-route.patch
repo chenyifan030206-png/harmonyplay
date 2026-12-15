@@ -1,9 +1,9 @@
 diff --git a/app/src/main/java/io/github/hypercar/net/BoundControlRoute.kt b/app/src/main/java/io/github/hypercar/net/BoundControlRoute.kt
 new file mode 100644
-index 0000000..c22f922
+index 0000000..9e1e114
 --- /dev/null
 +++ b/app/src/main/java/io/github/hypercar/net/BoundControlRoute.kt
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,52 @@
 +// SPDX-License-Identifier: GPL-3.0-only
 +package io.github.hypercar.net
 +
@@ -13,6 +13,7 @@ index 0000000..c22f922
 +import android.net.Network
 +import android.net.NetworkCapabilities
 +import android.net.RouteInfo
++import android.os.Build
 +import java.net.Inet4Address
 +import java.net.Inet6Address
 +import java.net.InetSocketAddress
@@ -25,6 +26,7 @@ index 0000000..c22f922
 +    data class Check(val state: ControlRouteReadiness.Status, val address: InetSocketAddress? = null)
 +
 +    fun read(host: String, port: Int): Check {
++        if (Build.VERSION.SDK_INT < 33) return Check(ControlRouteReadiness.Status.MISSING_LINK)
 +        val peer = runCatching { InetAddresses.parseNumericAddress(host.substringBefore('%')) }.getOrNull()
 +            ?: return Check(ControlRouteReadiness.Status.NOT_UNICAST)
 +        val scoped = host.substringAfter('%', "").let { if ('%' in host) it else null }
@@ -37,10 +39,12 @@ index 0000000..c22f922
 +            val iface = properties.interfaceName?.takeIf { it.isNotBlank() } ?: return@runCatching null
 +            val index = if (peer is Inet6Address) NetworkInterface.getByName(iface)?.index ?: 0 else 0
 +            ControlRouteReadiness.Snapshot(iface, index, properties.linkAddresses.map { it.address }) { dst ->
-+                properties.routes.any { route ->
-+                    route.`interface` == iface && !route.hasGateway() && route.destination.prefixLength > 0 &&
-+                        route.type == RouteInfo.RTN_UNICAST && route.matches(dst)
++                val matching = properties.routes.filter { route ->
++                    route.`interface` == iface && route.destination.prefixLength > 0 && route.matches(dst)
 +                }
++                val best = matching.maxOfOrNull { it.destination.prefixLength }
++                best != null && matching.filter { it.destination.prefixLength == best }
++                    .all { !it.hasGateway() && it.type == RouteInfo.RTN_UNICAST }
 +            }
 +        }.getOrNull()
 +        val decision = ControlRouteReadiness.inspect(peer, scoped, snapshot)
@@ -198,7 +202,7 @@ index a0390d5..58f0246 100644
                      var accepted = false
                      try {
 diff --git a/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt b/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt
-index 7191a10..7e67119 100644
+index 7191a10..3e6f9c6 100644
 --- a/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt
 +++ b/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt
 @@ -48,6 +48,9 @@ import io.github.hypercar.iap2.Iap2EndpointUpdate
@@ -225,7 +229,7 @@ index 7191a10..7e67119 100644
                          listOf(mdnsEndpoint.port)
                      } else if (haveEndpoint) {
 -                        listOfNotNull(endpoint.airPlayPort, candidate.fallbackPort).distinct()
-+                        if (headUnit.id == HeadUnitProfiles.BMW_ID85.id &&
++                        if (android.os.Build.VERSION.SDK_INT >= 33 && headUnit.id == HeadUnitProfiles.BMW_ID85.id &&
 +                            endpoint.ipAddresses.any(EndpointScope::isLinkLocal)) listOf(endpoint.airPlayPort)
 +                        else listOfNotNull(endpoint.airPlayPort, candidate.fallbackPort).distinct()
                      } else {
@@ -235,7 +239,7 @@ index 7191a10..7e67119 100644
              initial.distinctBy { it.host }.forEach(hints::advertised)
          }
          var tries = 0
-+        val requireScopedRoute = profile == HeadUnitProfiles.BMW_ID85.id &&
++        val requireScopedRoute = android.os.Build.VERSION.SDK_INT >= 33 && profile == HeadUnitProfiles.BMW_ID85.id &&
 +            initial.any { EndpointScope.isLinkLocal(it.host) }
 +        val route = if (requireScopedRoute) BoundControlRoute(context, sockets.network) else null
 +        val lastRouteState = mutableMapOf<AirplayTarget, ControlRouteReadiness.Status>()
