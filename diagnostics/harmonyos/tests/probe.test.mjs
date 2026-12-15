@@ -10,7 +10,7 @@ const initial = () => JSON.parse(preview(new Findings(), 'EMULATOR'))
 test('separate Stage entry, no signing material, SDK target', () => {
   const app = json('AppScope/app.json5').app
   assert.equal(app.bundleName,'com.chenyifan.harmonyplay.nativeprobe')
-  assert.equal(app.versionName,'0.2.1')
+  assert.equal(app.versionName,'0.2.6')
   assert.deepEqual(json('build-profile.json5').app.signingConfigs,[])
   assert.equal(json('build-profile.json5').app.products[0].targetSdkVersion,'26.0.1')
   assert.equal(json('entry/src/main/module.json5').module.mainElement,'EntryAbility')
@@ -81,7 +81,7 @@ test('private fields and unexpected result codes do not propagate', () => {
   assert.ok(!text.includes(sensitive))
   assert.equal(JSON.parse(text).capabilities.find(x=>x.capability==='AUDIO_CAPTURE').result,'PERMISSION_REQUIRED')
 })
-test('no remote socket, pairing, audio persistence or automatic upload entry', () => {
+test('baseline phone checks retain local-only sockets; no pairing, audio persistence or automatic upload entry', () => {
   const code = ['NativeProbes.ets','AudioCheck.ets','Codec.ets'].map(x=>read('entry/src/main/ets/probe/'+x)).join('\n')
   assert.doesNotMatch(code,/setBluetoothScanMode|pairDevice|getPairedDevices|getDeviceId|sppAccept|sppConnect|https?:|@ohos.file|@ohos.net.http|constructTCPSocket/)
   assert.equal((code.match(/address: '127\.0\.0\.1'/g)||[]).length,2)

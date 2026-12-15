@@ -13,9 +13,9 @@
       {
         "name": "EntryAbility",
         "srcEntry": "./ets/EntryAbility.ets",
-        "icon": "$media:lab",
+        "icon": "$media:linkprobe_layered",
         "label": "$string:app_name",
-        "startWindowIcon": "$media:lab",
+        "startWindowIcon": "$media:linkprobe_foreground",
         "startWindowBackground": "$color:launch",
         "exported": true,
         "skills": [

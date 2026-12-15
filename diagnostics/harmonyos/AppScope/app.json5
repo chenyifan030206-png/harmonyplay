@@ -1,10 +1,10 @@
 {
   "app": {
     "bundleName": "com.chenyifan.harmonyplay.nativeprobe",
-    "vendor": "HarmonyPlay",
-    "versionCode": 201,
-    "versionName": "0.2.1",
-    "icon": "$media:lab",
+    "vendor": "LinkProbe",
+    "versionCode": 206,
+    "versionName": "0.2.6",
+    "icon": "$media:linkprobe_layered",
     "label": "$string:app_name"
   }
 }

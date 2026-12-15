@@ -1,3 +1,4 @@
+import { HandoffPanel } from './HandoffPanel'
 import { common } from '@kit.AbilityKit'
 import { Findings, Outcome, preview, parkedPreview } from '../probe/Observations'
 import { radio, loopback, wifi, systemSummary } from '../probe/NativeProbes'
@@ -269,8 +270,9 @@ struct Index {
   build() {
     Scroll() {
       Column({ space: 12 }) {
-        Text('HarmonyPlay · 原生诊断').fontSize(23).fontWeight(FontWeight.Bold).fontColor('#13294B').width('100%')
-        Text('0.2.1 ｜ 驻车测试与本机检查，不发起 CarPlay 会话。').probeDetail()
+        Text('连测匣').fontSize(23).fontWeight(FontWeight.Bold).fontColor('#13294B').width('100%')
+        Text('0.2.6 ｜ 驻车检查与独立测试台，不发起车机投屏。').probeDetail()
+        HandoffPanel()
         this.parkedPanel()
         Column({ space: 9 }) {
           this.heading('系统与调试')

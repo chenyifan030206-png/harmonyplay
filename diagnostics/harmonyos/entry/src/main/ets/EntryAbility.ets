@@ -1,3 +1,4 @@
+import { handoff } from './probe/WifiHandoff'
 import { UIAbility } from '@kit.AbilityKit'
 import { window } from '@kit.ArkUI'
 import { sound } from './probe/AudioCheck'
@@ -15,7 +16,8 @@ export default class EntryAbility extends UIAbility {
   }
   onBackground(): void {
     sound.cancel()
+    handoff.stop(true)
     AppStorage.setOrCreate('hpBackground', (AppStorage.get<number>('hpBackground') ?? 0) + 1)
   }
-  onDestroy(): void { sound.cancel() }
+  onDestroy(): void { sound.cancel(); handoff.stop(true) }
 }
