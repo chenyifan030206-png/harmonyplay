@@ -23,7 +23,7 @@ function fixture() {
   const obs = { binds:0, closed:0, sent:0, connect:0, handles:0, listeners:hooks }
   const cellular = { netId:101 }
   const wlan = { netId:102, bindSocket: async tcp => {assert.equal(tcp, channel);obs.binds++} }
-  const props = { interfaceName:'wifi_synthetic', linkAddresses:[{ address:{address:local}, prefixLength:24 }], routes:[{ interface:'wifi_synthetic', destination:{address:{address:'0.0.0.0'},prefixLength:0}, hasGateway:true, gateway:{address:gateway} }] }
+  const props = { interfaceName:'wifi_synthetic', linkAddresses:[{ address:{address:local}, prefixLength:24 }], routes:[{ interface:'wifi_synthetic', destination:{address:{address:'0.0.0.0'},prefixLength:0}, hasGateway:true, gateway:{address:gateway} },{interface:'wifi_synthetic',destination:{address:{address:'192.168.50.0'},prefixLength:24},hasGateway:false}] }
   const net = {
     NetBearType:{BEARER_WIFI:1, BEARER_CELLULAR:0},getDefaultNet:async()=>cellular,
     getAllNets:async()=>{obs.handles++;return [cellular,wlan]},
@@ -233,10 +233,10 @@ test('all panel windows terminate on time and never promote a stale callback',as
     timers.clear()
   }
 })
-test('205 release labels, two-layer resources and the drill remain separate from vehicle stages',()=>{
+test('206 release labels, two-layer resources and the drill remain separate from vehicle stages',()=>{
   const read=p=>readFileSync(new URL('../'+p,import.meta.url))
   const {app}=JSON.parse(read('AppScope/app.json5'))
-  assert.deepEqual([app.versionCode,app.versionName,app.icon,app.vendor],[205,'0.2.5','$media:linkprobe_layered','LinkProbe'])
+  assert.deepEqual([app.versionCode,app.versionName,app.icon,app.vendor],[206,'0.2.6','$media:linkprobe_layered','LinkProbe'])
   assert.equal(JSON.parse(read('entry/src/main/module.json5')).module.abilities[0].icon,app.icon)
   assert.equal(JSON.parse(read('entry/src/main/module.json5')).module.abilities[0].startWindowIcon,'$media:linkprobe_foreground')
   assert.equal(JSON.parse(read('AppScope/resources/base/element/string.json')).string[0].value,'连测匣')
@@ -312,4 +312,64 @@ test('same Wi-Fi starts IPv4-only, late IPv6 is observed locally; never dials or
   assert.equal(f.obs.sent+f.obs.connect,0)
   assert.equal(f.obs.binds,1)
   assert.doesNotMatch(JSON.stringify(r),/fe80|wifi_synthetic/i)
+})
+
+test('native route proof requires most-specific direct prefix on the authorized Wi-Fi',()=>{
+  const {onLinkV4,PeerRouteLease}=linkFamily
+  const r=(host,bits,gateway=false,iface=wifi,excluded=false)=>new RouteSample(host,bits,iface,gateway,excluded)
+  assert.equal(onLinkV4(host,wifi,[r('0.0.0.0',0,true)]),false)
+  assert.equal(onLinkV4(host,wifi,[r('192.168.50.0',24,false,'not_wifi')]),false)
+  assert.equal(onLinkV4(host,wifi,[r('192.168.50.0',24)]),true)
+  assert.equal(onLinkV4(host,wifi,[r('192.168.50.0',24),r(host,32,true)]),false)
+  assert.equal(onLinkV4(host,wifi,[r('192.168.50.0',24),r(host,32,false,wifi,true)]),false)
+  assert.equal(onLinkV4(host,wifi,[r('192.168.50.0',29)]),false)
+  assert.equal(new PeerRouteLease(8,wifi).contains(8,wifi),true)
+  assert.equal(new PeerRouteLease(8,wifi).contains(9,wifi),false)
+  assert.equal(new PeerRouteLease(8,wifi).contains(8,'other'),false)
+})
+test('native bench waits before any TCP until same Wi-Fi receives peer route',async()=>{
+  const f=fixture()
+  const direct=f.props.routes.pop()
+  const d=f.begin()
+  await wait()
+  assert.equal(f.obs.connect+f.obs.binds,0)
+  f.props.routes.push(direct)
+  await new Promise(resolve=>setTimeout(resolve,280))
+  assert.equal(f.obs.connect,1);assert.equal(f.obs.binds,1)
+  f.hooks.message({message:bytes('LPH1'+token)})
+  await wait()
+  f.hooks.message({message:bytes('LPA1'+token)})
+  const result=await d
+  const s=entries(result)
+  assert.ok(s.includes('PEER_ONLINK_PENDING'))
+  assert.ok(s.indexOf('TCP_CONNECTED')>s.indexOf('PEER_ONLINK_READY'))
+  assert.equal(s.at(-1),'BENCH_ACK_MATCH')
+})
+test('native bench never hands a waiting test to replacement interface or emits a late result',async()=>{
+  const f=fixture()
+  f.props.routes.pop()
+  const d=f.begin()
+  await wait()
+  f.props.interfaceName='foreign_if'
+  const result=await d
+  assert.equal(entries(result).at(-1),'PEER_NETWORK_CHANGED')
+  assert.equal(f.obs.connect+f.obs.binds,0)
+  const g=fixture()
+  g.props.routes.pop()
+  const pending=g.begin()
+  await wait()
+  g.service.stop(true)
+  g.props.routes.push({interface:wifi,hasGateway:false,destination:{address:{address:'192.168.50.0'},prefixLength:24}})
+  await new Promise(resolve=>setTimeout(resolve,280))
+  assert.equal(entries(await pending).at(-1),'INTERRUPTED')
+  assert.equal(g.obs.connect+g.obs.binds,0)
+})
+test('native route changing before image ACK cannot be presented as a validated transfer',async()=>{
+  const f=fixture(),done=f.begin()
+  await wait()
+  f.hooks.message({message:bytes('LPH1'+token)})
+  await wait()
+  f.props.routes.pop()
+  f.hooks.message({message:bytes('LPA1'+token)})
+  assert.equal(entries(await done).at(-1),'ROUTE_CHANGED')
 })

@@ -2,12 +2,13 @@ import net from '@ohos.net.connection'
 import socket from '@ohos.net.socket'
 import { HandoffLog, eligibleLocal, eligiblePeer, PEER_PORT, RecordReader, colorBars } from './Handoff'
 
-import { LinkFamily, LinkFamilyTracker, RouteSample } from './LinkFamily'
+import { LinkFamily, LinkFamilyTracker, RouteSample, PeerRouteLease, onLinkV4 } from './LinkFamily'
 
 class Link {
   handle: net.NetHandle | undefined = undefined
   local: string = ''
   iface: string = ''
+  routes: RouteSample[] = []
   family: LinkFamily | undefined = undefined
   bits: number = 0
   gateways: string[] = []
@@ -50,6 +51,7 @@ async function snapshot(): Promise<Link> {
     const addresses: string[] = properties.linkAddresses.map((a: net.LinkAddress) => a.address.address)
     const routes: RouteSample[] = properties.routes.map((r: net.RouteInfo) => new RouteSample(
       r.destination.address.address, r.destination.prefixLength, r.interface ?? '', r.hasGateway, r.isExcludedRoute === true))
+    link.routes = routes
     link.family = new LinkFamily(link.iface, addresses, routes)
     for (const item of properties.linkAddresses) {
       if (!eligibleLocal(item.address.address, item.prefixLength)) continue
@@ -92,6 +94,8 @@ function stateText(code: string): string {
     case 'WIFI_BIND_FAILED': return '指定 Wi-Fi 绑定失败'
     case 'NETWORK_READ_ERROR': return '网络信息读取不完整'
     case 'ROUTE_CHANGED': return '网络或地址已变化，结果作废'
+    case 'PEER_NETWORK_CHANGED': return 'Wi-Fi 句柄或接口变化，未迁移测试套接字'
+    case 'PEER_ONLINK_PENDING': return '本窗口内未见通往指定电脑的本接口直连路由'
     case 'PEER_REJECTED': return '请使用自有电脑的同网段私网地址和八位测试码'
     case 'PEER_MISMATCH': return '测试端标记不符，未发送彩条'
     case 'TCP_FAILED': return '电脑 TCP 未接通，请核对同网段、测试端与防火墙'
@@ -241,18 +245,41 @@ class Run {
     finally { clearTimeout(timeout) }
   }
 
+  private canReachChosenPeer(link: Link, ip: string, code: string): boolean {
+    return link.state === 'WIFI_ADDRESS_SEEN' && eligiblePeer(ip, link.local, link.bits, link.gateways, code) &&
+      onLinkV4(ip, link.iface, link.routes)
+  }
+
   private async eligible(link: Link, ip: string, code: string): Promise<boolean> {
     const now = await snapshot()
-    return this.live() && link.same(now) && eligiblePeer(ip, now.local, now.bits, now.gateways, code)
+    return this.live() && link.same(now) && this.canReachChosenPeer(now, ip, code)
   }
 
   async peer(ip: string, code: string): Promise<void> {
     try {
-      const link = await snapshot()
+      let link = await snapshot()
       if (!this.live()) return
       this.track(link)
-      if (link.state !== 'WIFI_ADDRESS_SEEN') { this.end(link.state); return }
-      if (!eligiblePeer(ip, link.local, link.bits, link.gateways, code)) { this.end('PEER_REJECTED'); return }
+      const handle = link.handle
+      if (handle === undefined || link.iface.length === 0) { this.end(link.state); return }
+      // Wait for routes on the chosen live network only. Do not restart on a new Wi-Fi.
+      const ownership = new PeerRouteLease(handle.netId, link.iface)
+      while (!this.canReachChosenPeer(link, ip, code)) {
+        if (link.state === 'WIFI_ADDRESS_SEEN' && !eligiblePeer(ip, link.local, link.bits, link.gateways, code)) {
+          this.end('PEER_REJECTED'); return
+        }
+        if (!this.live()) return
+        // Preserve enough time for the existing connect/send deadline.
+        this.log.add('PEER_ONLINK_PENDING')
+        if (Date.now() + 3750 >= this.until) { this.end('PEER_ONLINK_PENDING'); return }
+        await new Promise<void>((resolve) => { setTimeout(() => { resolve() }, 250) })
+        if (!this.live()) return
+        link = await snapshot()
+        if (!this.live()) return
+        if (!ownership.contains(link.handle?.netId ?? 0, link.iface)) { this.end('PEER_NETWORK_CHANGED'); return }
+        this.track(link)
+      }
+      this.log.add('PEER_ONLINK_READY')
       const bound = await this.open(link)
       if (!this.live()) return
       const tcp = this.channel
@@ -266,8 +293,12 @@ class Run {
       let sending = false
       let written = false
       let ack = false
-      const complete = (): void => {
-        if (ack && written && this.live()) this.end('BENCH_ACK_MATCH')
+      let verifying = false
+      const complete = async (): Promise<void> => {
+        if (!ack || !written || !this.live() || verifying) return
+        verifying = true
+        if (!await this.eligible(link, ip, code)) { this.end('ROUTE_CHANGED'); return }
+        if (this.live()) this.end('BENCH_ACK_MATCH')
       }
       const transmit = async (): Promise<void> => {
         if (!this.live() || !hello || !connected || queued) return

@@ -115,6 +115,15 @@ class TestReadOnly(unittest.TestCase):
         primary = good.replace('fe99::14:32113','[fe99::14%other]:32113')
         self.assertEqual(hc.explicit_link_local_failure(primary), 'CONTROL_V6_LL_UNREACHABLE')
 
+    def test_observed_route_guard_signals_never_claim_control_reachable(self):
+        result=hc.compact([
+            'SCOPED-CONTROL-ROUTE: state=MISSING_SOURCE family=V6_LL',
+            'SCOPED-CONTROL-ROUTE: state=READY family=V4',
+            'SCOPED-CONTROL-ROUTE: state=READY family=unexpected',
+        ])
+        self.assertEqual(result['events'], ['ROUTE_V6_LL_MISSING_SOURCE','ROUTE_V4_READY'])
+        self.assertEqual(result['carPlaySession'], 'UNTESTED')
+
     def test_short_excerpt_does_not_prove_wifi_failure_or_peer_rejection(self):
         result=hc.compact([
             'iap2 0x1d01 可选消息声明：StartHID(0x6800)=未知 CarPlayStartSession(0x4301)=会发',

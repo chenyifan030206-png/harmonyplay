@@ -35,7 +35,7 @@ const project = {
 const profile = {apiType:'stageMode',targets:[{name:'default'}],buildOption:{
   externalNativeOptions:{path:'./src/main/cpp/CMakeLists.txt', arguments:'',cppFlags:''}
 }}
-const pkg = {name:'entry',version:'0.2.5',dependencies:{'libhpcodec.so':'file:./src/main/cpp/types/hpcodec'}}
+const pkg = {name:'entry',version:'0.2.6',dependencies:{'libhpcodec.so':'file:./src/main/cpp/types/hpcodec'}}
 for (const [path,obj] of [['build-profile.json5',project],['entry/build-profile.json5',profile],['entry/oh-package.json5',pkg]]) {
   writeFileSync(join(out,path),JSON.stringify(obj,null,2)+'\n')
 }

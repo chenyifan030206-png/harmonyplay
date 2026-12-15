@@ -14,7 +14,7 @@ CALLBACK = {'available','unavailable','link_properties','capabilities','lost','l
 # treating an arbitrary time token inside a device name or error as a new record.
 GLUED = re.compile(r'(?=(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]\.[0-9]{3}\s+'
                    r'(?:PREFLIGHT:|CAR-WIFI-RESUME:|BT-ACCEPT:|BT-S:|HS#|WIFI(?:-JOIN|-BIND|[- :+])|'
-                   r'NET(?:[- :+])|ATTEMPT#|CTRL[-:]|mDNS|IAP2:|!!! CRASH|===== 上次运行))')
+                   r'NET(?:[- :+])|SCOPED-CONTROL-ROUTE:|ATTEMPT#|CTRL[-:]|mDNS|IAP2:|!!! CRASH|===== 上次运行))')
 META = re.compile(r'(?:^|\s)(?:attempt=|ATTEMPT#)(\d{1,12})\b')
 HANDSHAKE = re.compile(r'\bHS#\d{1,12}\s+\+\d{1,12}ms\b')
 MAX_EVENTS = 120
@@ -112,6 +112,11 @@ def event(line):
                 field(line, 'invite') == 'false'):
             return 'ENDED_AT_LOCAL_CTRL_REGISTRATION'
         return 'ATTEMPT_END_REPORTED'
+    if 'SCOPED-CONTROL-ROUTE:' in line and field(line, 'state') in {
+            'ready','missing_link','scope_mismatch','missing_source','no_on_link_route','not_unicast'}:
+        marker = field(line, 'family')
+        if marker in {'v4','v6_ll'}:
+            return 'ROUTE_' + marker.upper() + '_' + field(line, 'state').upper()
     if 'WIFI ' in line and '已绑定车机网络' in line:
         return 'WIFI_NETWORK_BOUND'
     if 'mDNS 注册成功' in line:

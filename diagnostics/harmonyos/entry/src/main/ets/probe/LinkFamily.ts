@@ -134,3 +134,53 @@ export class LinkFamilyTracker {
     return ''
   }
 }
+
+// Read only numeric IPv4 prefixes already supplied by the Network Kit.
+function ipv4Parts(raw: string): number[] {
+  const parts = raw.split('.')
+  if (parts.length !== 4) return []
+  const result: number[] = []
+  for (const s of parts) {
+    const i = Number(s)
+    if (!Number.isInteger(i) || i < 0 || i > 255 || i.toString() !== s) return []
+    result.push(i)
+  }
+  return result
+}
+
+function ipv4Covers(a: number[], b: number[], bits: number): boolean {
+  if (a.length !== 4 || b.length !== 4 || !Number.isInteger(bits) || bits < 1 || bits > 32) return false
+  for (let i = 0; i < 4; i++) {
+    const use = Math.min(8, bits - 8 * i)
+    if (use <= 0) return true
+    const div = Math.pow(2, 8 - use)
+    if (Math.floor(a[i] / div) !== Math.floor(b[i] / div)) return false
+  }
+  return true
+}
+
+export function onLinkV4(ip: string, iface: string, routes: RouteSample[]): boolean {
+  const dst = ipv4Parts(ip)
+  if (dst.length !== 4 || iface.length === 0) return false
+  let best = 0
+  let permits = false
+  let veto = false
+  for (const r of routes) {
+    if (r.iface !== iface || !ipv4Covers(dst, ipv4Parts(r.address), r.bits)) continue
+    if (r.bits > best) { best = r.bits; permits = false; veto = false }
+    if (r.bits !== best) continue
+    if (!r.viaGateway && !r.excluded) permits = true
+    else veto = true
+  }
+  return best > 0 && permits && !veto
+}
+
+// A lease is invalid on another handle or interface, even if the address looks identical.
+export class PeerRouteLease {
+  private netId: number
+  private iface: string
+  constructor(netId: number, iface: string) { this.netId = netId; this.iface = iface }
+  contains(netId: number, iface: string): boolean {
+    return this.netId > 0 && this.iface.length > 0 && this.netId === netId && this.iface === iface
+  }
+}
