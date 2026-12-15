@@ -1,15 +1,17 @@
 import hpcodec from 'libhpcodec.so'
 
-export function codecSummary(): string {
+export function codecDeclaration(): string {
   try {
-    if (!canIUse('SystemCapability.Multimedia.Media.CodecBase')) {
-      return '系统未声明 CodecBase，未进行编码。'
-    }
+    if (!canIUse('SystemCapability.Multimedia.Media.CodecBase')) return 'NOT_DECLARED'
     const level: number = hpcodec.avcLevel()
-    if (level === 2) return '系统报告 AVC 硬编支持 1280×720 / 30 fps。未执行编码。'
-    if (level === 1) return '系统报告 AVC 硬编能力，未确认支持 720p30。未执行编码。'
-    return '没有取得 AVC 硬编能力描述。未执行编码。'
-  } catch {
-    return 'AVC 硬编能力查询失败。未执行编码。'
-  }
+    if (level === 2) return 'AVC_HW_720P30_DECLARED'
+    if (level === 1) return 'AVC_HW_DECLARED'
+    return 'NO_DESCRIPTOR'
+  } catch { return 'QUERY_ERROR' }
+}
+export function codecSummary(): string {
+  const code = codecDeclaration()
+  if (code === 'AVC_HW_720P30_DECLARED') return '系统声明 AVC 硬编支持 1280×720 / 30 fps，未实际编码。'
+  if (code === 'AVC_HW_DECLARED') return '系统声明支持 AVC 硬编，未确认 720p30，未实际编码。'
+  return '未取得 AVC 硬编描述，未实际编码。'
 }

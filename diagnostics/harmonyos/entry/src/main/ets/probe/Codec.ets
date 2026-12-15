@@ -8,3 +8,5 @@ export function codecSummary(): string {
     return '无法查询 CodecBase。未执行硬件编码。'
   }
 }
+
+export function codecDeclaration(): string { return 'NOT_QUERIED' }

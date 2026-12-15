@@ -1,38 +1,49 @@
-# HarmonyPlay 0.2.0 | 鸿蒙原生诊断
+# 连测匣 0.2.4 (204) · 驻车切网与离车测试台
 
-**Windows 实编通过，产物为未签名调试 HAP，尚未安装。** 独立 Stage 工程的包名为 `com.chenyifan.harmonyplay.nativeprobe`，版本 0.2.0（200）。仅供本机诊断，不替换主工程或原上传队列。
+**当前是独立 Stage 工程源码，不是安装包。构建状态 BUILD_BLOCKED。没有 CarPlay 会话、车机渲染或投屏成功结论。** 版本基于 PR #5 的 0.2.1 诊断源码，沿用连测匣的包名、名称和既有分层图标。启动图使用对应单层前景，非分层描述，待在 DevEco 预览确认；未替换任何已发测版本。原工程和原有上传模块不动。本工具不启动 Shizuku，不要求开 Android 无线调试。
 
-## 构建及安装
+## 先从实际现象选入口
 
-1. 在配有 HarmonyOS 26.0.1 SDK 的 DevEco Studio 中打开本目录，等待项目同步。或安装匹配的 DevEco CLI、JDK 后，先执行 `bash tools/cloud-build.sh doctor`，再执行 `bash tools/cloud-build.sh build`。可用 `DEVECO_CLI` 指向 CLI 根目录。默认配置是无签名的 Debug 构建。
-2. 真机安装须在自己的开发环境里使用对应账号和该包名的设备调试签名。在 DevEco Studio 的 **Project Structure → Signing Configs** 中配置，按手机授权提示完成 USB 调试授权；电脑端用 `hdc list targets` 确认目标，再在 IDE 点击 Run。不要将签名文件、账号信息或目标 ID 提交到仓库。HDC 不提供 Android ADB 配对或 Shizuku Binder。
-3. 无需安装 Shizuku。仅在离车或驻车情况下使用。先点“授权并读取蓝牙状态”，再点“查询 Wi-Fi 并测试本机收发”。蓝牙只读取当前开关和扫描模式，不改变可发现窗口。Wi-Fi 只判断应用可见承载，UDP 必须在本机同一临时端口收到完整标记。无授权对端，不测试 RFCOMM。
-4. 触碰彩条，观察坐标、帧编号、绘制调用率，试用暂停/继续。调低音量后点“播放短提示音”；麦克风可选，授权后仅检查约半秒的非空回调，未检查听觉质量。回到桌面后重新打开，观察前、后台回调计数。应用不保活，不保存音频、触摸轨迹或设备清单。
-5. 按实际运行环境选“模拟器”或“真机”预览。环境由操作者声明，不是独立真机鉴定。可手动复制闭合摘要；本独立诊断包没有 GitHub 凭据或上传按钮。与仓库 [ReportGate](../../experiments/harmonyplay-v0.2/bridge/ReportGate.ts) 共用 schema 1，14 项结果中 OBSERVED 表示对应 API 得到回执，不判定开关或连接状态。蓝牙与网络的具体状态仅显示在本机。8 个车机阶段始终 UNTESTED。不要将手机回环或本地彩条当成车机链路。
+**已有 HyperCar 的“连接 Wi-Fi”日志时，优先用它。** 不要公开整个日志。将一次尝试对应的 UTF-8 纯文本存到自己的电脑，进入本目录执行：
 
-## 编码能力
-
-默认纯 ArkTS 包只检查 CodecBase 系统能力，不判定硬件支持。安装了匹配 Native SDK 后，可执行 `node tools/codec-variant.mjs` 单独生成无签名的 `dist/native-codec` 工程，再从该目录按上面步骤编译。该脚本拒绝覆盖已有输出。可选版用 [OH_AVCodec_GetCapabilityByCategory](https://developer.huawei.com/consumer/en/doc/harmonyos-references/capi-native-avcapability-h/) 指定硬件 AVC 编码器，检查硬件标记及 1280×720/30 支持声明。两版本使用同一包名，择一安装。**两者都未输入帧或验证编码输出**，故 HARDWARE_ENCODER 仍为 UNTESTED。
-
-## Windows 原生构建与验证
-
-- 在 PR #5 隔离工作树中使用 DevEco Studio 26.0.1.450 自带 Node、JBR、ohpm、Hvigor 和 HarmonyOS SDK 26.0.1.130。目标 26.0.1，最低 6.1.1（API 24）。保持 `signingConfigs` 为空。
-- 在 DevEco 命令行环境的本目录执行以下命令。产物位于 `entry/build/default/outputs/default/entry-default-unsigned.hap`。不要把未签名文件当作可安装包。
-
-```powershell
-ohpm install --all
-hvigorw clean --no-daemon
-hvigorw assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon
+```sh
+python tools/hypercar_local.py "本次尝试.txt"
 ```
 
-- 首次实编发现页面字段与 ArkUI 的 `background` 属性同名（10505001）。改用 `backgroundCount`，保留原存储键。动态状态直接绑定到 Text，修复预览中帧计数与坐标不更新的问题。彩条仅在画布重建或尺寸变化时重绘，进度条仍按帧更新。
-- 官方 PreviewBuild 和 Previewer 在 1264×1848 及 1828×2584、560 dpi 下从 `pages/Index` 进入。确认网络能力缺失时显示提示，彩条接收触摸、绘制计数可暂停和恢复。以模拟环境选项测试本地摘要格式，14 个能力字段中包含应用绘制及触摸，8 项车端阶段均保持 `UNTESTED`。没有把预览结果作为设备报告导出。
-- 编译器提示部分设备可能不支持音频，实际调用前检查系统能力。网络及音频异步逻辑用主机测试替身验证。未验证真实 Wi-Fi、UDP、蓝牙、音频、麦克风、前后台切换、硬编或车机链路。未在完整系统模拟器或真机安装，未验证目标机签名。预览结果仅代表页面交互。
+仅打印识别出的有限事件名，无路径、时间、地址、设备名、密钥或原行。没有记录时返回空数组，不代表某步骤没有执行。最多保留最后 120 项，过长单行会跳过。工具不混合分析多次尝试，也不推断原因；请自行先按单次重试截取。阶段解释见[源码核对和判读](WIFI_HANDOFF.md)。
 
-## 验证与公开接口依据
+**驻车观察，仅在安装 204 后使用。** 停稳并挂 P 挡；点顶部“已驻车，观察 60 秒”，保持连测匣在前台。在车机上使用正常的添加设备入口，手机如有系统 Wi-Fi 提示，按实际情况作选择。没有提示就选“没有看到提示”。只在手机前台每约 1 秒取样；若进入设置或切换应用，测试终止，回来后可另起一次。可提前结束，按实际环境选“真机 · 查看切网记录”或模拟器入口。关注 `linkprobe.handoff.1`，与旧版“脱敏摘要”和“驻车记录”分开。不要仅靠这组观察推断其他 App 专属 Wi-Fi 或车机网络的状态。
 
-- 在本目录用 Node 24 执行 `node --experimental-transform-types --test tests/*.mjs`。16 项主机测试通过，覆盖配置、权限、可发现状态、UDP 数据匹配、提示音生成、摘要、音频取消、资源释放、状态刷新及错误归因。另核对模拟器空白摘要可通过仓库 ReportGate。可选版工程生成已检查，未编译。
-- 对照 [OpenHarmony 接口声明 8a86234](https://github.com/openharmony/interface_sdk-js/tree/8a86234f0d542e5062e24e948652f5a484d90904/api) 的动态 API 类型，使用临时 TypeScript 5.9.3 检查非 UI 探针。检查中对 SDK 的 int 等类型和 Kit 入口做本地别名，跳过声明内部校验，非 ArkTS 编译。关键位置：`@ohos.bluetooth.access` getState L153，`@ohos.bluetooth.connection` getBluetoothScanMode L643、ScanMode L1731，`@ohos.net.connection` getAllNets L236、getNetCapabilities L362，`@ohos.net.socket` bind L572、getLocalAddress L589、send L644、message L755，`@ohos.multimedia.audio` writeData L12005、readData L13323，`@ohos.deviceInfo` abiList L267、sdkApiVersion L393、distributionOSVersion L539。
-- [官方 HDC 文档](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/hdc/) · [官方蓝牙 Socket API](https://developer.huawei.com/consumer/en/doc/harmonyos-references/js-apis-bluetooth-socket/)。本工具不请求系统签名权限，不读取调试端口，不把 HDC 授权解释成 Android Shell 权限。
+**可选：离车，在自有受信局域网验证单个 Wi-Fi 套接字的端到端通信。** 不要把车机、路由器或陌生设备当作测试端，禁止公共网络。由自己的电脑和手机接入同一个普通 Wi-Fi；电脑安装 Python 3，查看 Wi-Fi 接口 IPv4 与掩码，例如 255.255.255.0 对应 /24。进入本目录执行下列命令，把示例替换成电脑实际接口，不要用通配地址：
 
-**English quick start:** Open this folder in DevEco Studio with the matching SDK, configure device debug signing locally, authorize USB debugging, select the target and run. Park first. Check Bluetooth and Wi-Fi/UDP, tap the bars, play the short quiet tone and optionally grant microphone permission. Go Home and return. Select the actual execution environment for a local, copyable summary. Never infer a BMW session, an encoded video frame or working Shizuku from these observations.
+```sh
+python tools/bench_peer.py 192.168.50.11/24
+```
+
+电脑显示地址及一次性八位标记。手机点“可选：离车测试台”，输入这两项并点“仅连接我的测试端一次”。这不是蓝牙配对码。工具仅接收一次，等待 90 秒，失败请重启工具；不放宽系统防火墙、不关闭安全软件。测试端返回标记，手机核对一致才发送一帧 32×12 的预设 RGB 彩条；电脑逐字节匹配后发回回执。电脑端 `BENCH_FRAME_VERIFIED`、手机端 `BENCH_ACK_MATCH` 表示自定义测试协议双向通信，不是 H.264、AirPlay、CarPlay 或车机显示测试。短码仅用于防误发，不是加密认证，勿在不可信网络使用。
+
+## 构建和发测
+
+1. 在已安装 DevEco 26.0.1、对应 HarmonyOS SDK 的专用环境中打开本目录。基本版不依赖 Native SDK，不声明 AVC 支持。有 NDK 时建议先运行 `node tools/codec-variant.mjs`，打开生成的 `dist/native-codec` 工程；该版通过硬件能力描述查询 AVC 及 720p30 支持，不报告实际硬编完成。两者同一包名/版本，不并行上传。生成器不会复制原签名或覆盖已有输出。
+2. 在选定工程内通过 DevEco 运行所需的签名配置；不得将任何账号、凭据、证书、密钥、设备标识、手机原始日志写入仓库。可先尝试无签名编译，生成的未签名包不能直接安装。
+
+```sh
+ohpm install --all
+hvigorw assembleHap --mode module -p product=default -p module=entry@default -p buildMode=debug --no-daemon
+hvigorw assembleApp --mode project -p product=default -p buildMode=release --no-daemon
+```
+
+3. 提交前核对实际包名、版本、双层图标、独立展示图和测试描述。**隐私声明须更新**：旧版仅本机诊断的描述不能沿用。新版会在用户手动启用离车模式时，向用户指定的自有电脑单次发送合成彩条；对端能看到连接源地址。应用不持久化测试地址、标记或任何原内容，不采集相册或屏幕。旧版可选麦克风与蓝牙权限仍按需授权。驻车观察不发包、不扫描、不尝试连接车辆。先核对测试隐私文本、用户授权和发布政策，再走本人邀请的包自检、结果复核与 AppTest 流程。上传、自检、邀请送审、通过、安装和车端成像都要分别核实。
+
+## 主机验证
+
+```sh
+node --experimental-transform-types --test tests/*.mjs
+python -B -m unittest discover -s tests -p "test_*.py" -v
+```
+
+- 云端 Linux、Node 24、Python 3：35 项 Node 与 6 项 Python 测试通过。包括对实际页面回调做主机替身调用、校验按钮绑定、管控状态转换、错码、截断和分片、换网失效、超时及前后台取消。真实回环 TCP 中 TypeScript 生成的彩条由 Python 逐字节验证；网络接口和系统套接字 API 在该测试中由替身接到回环，不是手机网络。
+- 对非 UI 探针使用 [OpenHarmony 动态声明](https://github.com/openharmony/interface_sdk-js/tree/8a86234f0d542e5062e24e948652f5a484d90904/api) 与临时类型别名作 TypeScript 5.9.3 严格检查，通过。生成了可选原生版的独立源码。均不等于 ArkUI 编译、视觉预览、真机或实车验证。
+- 官方 devecocli 1.3.1-stable 运行 `devecocli build --build-mode release` 受阻：Linux 缺官方 Command Line Tools，未配置 `DEVECO_CLI_CLT_PATH`，未找到 ohpm 或 hvigorw。未签名、未上传，不将旧工程编译证据归到本版。
+
+**English quick start.** Park first. Start the 60-second foreground observation, operate the vehicle's normal add-device screen and choose the Wi-Fi prompt actually seen. Review the handoff log. For an isolated transport check only, run `tools/bench_peer.py` with your own laptop's private Wi-Fi IPv4/prefix on a trusted home LAN. Enter the laptop address and one-time marker in the separate off-car panel. The response validates one synthetic image, not a projection session. Use `tools/hypercar_local.py` on one attempt's text log; share only its redacted labels.
