@@ -42,7 +42,7 @@ node --experimental-transform-types --test tests/*.mjs
 python -B -m unittest discover -s tests -p "test_*.py" -v
 ```
 
-- 云端 Linux、Node 24、Python 3：39 项 Node 与 9 项 Python 测试通过。包括对实际页面回调做主机替身调用、校验按钮绑定、管控状态转换、错码、截断和分片、换网失效、超时及前后台取消。包含“Wi-Fi 已绑定但仅见 IPv4、只有链路本地 IPv6 目标”及“IPv6 后续在同一 Wi-Fi 就绪”两类合成回归。真实回环 TCP 中 TypeScript 生成的彩条由 Python 逐字节验证；网络接口和系统套接字 API 在该测试中由替身接到回环，不是手机网络。
+- 云端 Linux、Node 24、Python 3：39 项 Node 与 10 项 Python 测试通过。包括对实际页面回调做主机替身调用、校验按钮绑定、管控状态转换、错码、截断和分片、换网失效、超时及前后台取消。包含“Wi-Fi 已绑定但仅见 IPv4、只有链路本地 IPv6 目标”及“IPv6 后续在同一 Wi-Fi 就绪”两类合成回归。真实回环 TCP 中 TypeScript 生成的彩条由 Python 逐字节验证；网络接口和系统套接字 API 在该测试中由替身接到回环，不是手机网络。
 - 对非 UI 探针使用 [OpenHarmony 动态声明](https://github.com/openharmony/interface_sdk-js/tree/8a86234f0d542e5062e24e948652f5a484d90904/api) 与临时类型别名作 TypeScript 5.9.3 严格检查，通过。生成了可选原生版的独立源码。均不等于 ArkUI 编译、视觉预览、真机或实车验证。
 - 官方 devecocli 1.3.1-stable 运行 `devecocli build --build-mode release` 受阻：Linux 缺官方 Command Line Tools，未配置 `DEVECO_CLI_CLT_PATH`，未找到 ohpm 或 hvigorw。未签名、未上传，不将旧工程编译证据归到本版。
 

@@ -31,16 +31,32 @@ def explicit_link_local_failure(line):
     if not m or not re.search(r'\bENETUNREACH\b', line):
         return ''
     host, sep, port = m.group(1).rpartition(':')
-    if not sep or not port.isdecimal():
+    if not sep or not port.isdecimal() or not (1 <= int(port) <= 65535):
         return ''
     host = host.removeprefix('[').removesuffix(']')
+    base, mark, scope = host.partition('%')
     try:
-        addr = IPv6Address(host.split('%', 1)[0])
+        addr = IPv6Address(base)
     except ValueError:
         return ''
     if not addr.is_link_local:
         return ''
-    if '%' in host and re.search(r'\bipv4=\[(?!-\]|\]).+\]\s+ipv6=0\b', line):
+    scope_ok = not mark or re.fullmatch(r'[A-Za-z0-9_.-]{1,32}', scope) is not None
+    # Android's summary target may be unscoped; verify the same target and
+    # port against the scoped destination in the extended ConnectException.
+    attempt = re.search(r'\bfailed to connect to /\[?([0-9A-Fa-f:]+)%([A-Za-z0-9_.-]{1,32})\]?\s+'
+                        r'\(port ([0-9]{1,5})\)', line, re.I)
+    if attempt:
+        try:
+            same_target = IPv6Address(attempt.group(1)) == addr and int(attempt.group(3)) == int(port)
+        except ValueError:
+            same_target = False
+        scope_ok = scope_ok and same_target and (not scope or scope == attempt.group(2))
+        if scope_ok:
+            scope = attempt.group(2)
+    iface = re.search(r'(?:^|[\s；;])if=([^\s；;]+)', line)
+    if (scope_ok and scope and (not iface or iface.group(1) == scope) and
+            re.search(r'\bipv4=\[(?!-\]|\])[^\]\r\n]+\]\s+ipv6=0\b', line)):
         return 'CONTROL_V6_LL_UNREACHABLE_WITH_V4_NO_V6'
     return 'CONTROL_V6_LL_UNREACHABLE'
 
@@ -144,6 +160,8 @@ def compact(lines):
             raw = raw.split('\ufffd', 1)[0]
             raw = raw.split('\x00', 1)[0]
         for line in GLUED.split(raw):
+            if line.lstrip().startswith('#'):
+                continue  # Export summary header has no chronological position.
             if len(line) > 8192:
                 truncated = True
                 continue

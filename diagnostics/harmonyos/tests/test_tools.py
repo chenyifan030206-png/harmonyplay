@@ -78,9 +78,10 @@ class TestReadOnly(unittest.TestCase):
             'ATTEMPT#71 source=manual outcome=FAILED last=CTRL_REGISTERED record=false invite=false reason=unreachable',
             'WIFI-LOST: attempt=71'
         ]
-        raw = ''.join('10:00:%02d.000  %s' % (i, line) for i, line in enumerate(blocks))
+        raw = '# ATTEMPT#71 outcome=FAILED last=CTRL_REGISTERED record=false invite=false\n' + ''.join('10:00:%02d.000  %s' % (i, line) for i, line in enumerate(blocks))
         report = hc.compact([raw])
         self.assertEqual(report['handshakeCount'], 2)
+        self.assertEqual(report['events'][0], 'CACHED_RESUME_SKIPPED_NO_TARGET')
         self.assertEqual(report['evidence'], 'BOUND_WIFI_V4_WITHOUT_V6_SOURCE_AT_SCOPED_CONTROL_FAILURE')
         self.assertEqual(report['lastEvidence'], 'LOCAL_CTRL_REGISTERED_NOT_PEER_INVITE')
         self.assertEqual(report['nextEvidence'], 'SAME_NETWORK_REACHABLE_ENDPOINT_OR_VALIDATED_PEER_INVITATION')
@@ -100,6 +101,19 @@ class TestReadOnly(unittest.TestCase):
             'MULTIPLE_ATTEMPTS_OR_HISTORY')
         self.assertEqual(hc.compact(['===== 上次运行（进程重启/崩溃前）最后 88 行 =====',bind])['lastEvidence'],
             'SELECT_ONE_ATTEMPT_WITHOUT_HISTORY')
+
+    def test_connect_exception_scope_matches_destination_port_and_interface(self):
+        lead = 'NET: 控制 socket 失败 network=#101 fe99::14:32113 ConnectException: '
+        tail = ' from /:: ENETUNREACH；if=lan9 ipv4=[192.168.71.5/27] ipv6=0'
+        good = lead + 'failed to connect to /fe99:0:0:0:0:0:0:14%lan9 (port 32113)' + tail
+        self.assertEqual(hc.explicit_link_local_failure(good), 'CONTROL_V6_LL_UNREACHABLE_WITH_V4_NO_V6')
+        for bad in (good.replace(':0:14%',':0:15%'), good.replace('port 32113','port 32114'),
+                    good.replace('%lan9','%other'), good.replace('if=lan9','if=?'),
+                    good.replace('failed to connect to','unrelated address'),
+                    good.replace('ipv6=0','ipv6=1')):
+            self.assertEqual(hc.explicit_link_local_failure(bad), 'CONTROL_V6_LL_UNREACHABLE')
+        primary = good.replace('fe99::14:32113','[fe99::14%other]:32113')
+        self.assertEqual(hc.explicit_link_local_failure(primary), 'CONTROL_V6_LL_UNREACHABLE')
 
     def test_short_excerpt_does_not_prove_wifi_failure_or_peer_rejection(self):
         result=hc.compact([
