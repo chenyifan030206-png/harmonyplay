@@ -1,0 +1,512 @@
+diff --git a/app/src/main/java/io/github/hypercar/net/BoundControlRoute.kt b/app/src/main/java/io/github/hypercar/net/BoundControlRoute.kt
+new file mode 100644
+index 0000000..c22f922
+--- /dev/null
++++ b/app/src/main/java/io/github/hypercar/net/BoundControlRoute.kt
+@@ -0,0 +1,48 @@
++// SPDX-License-Identifier: GPL-3.0-only
++package io.github.hypercar.net
++
++import android.content.Context
++import android.net.ConnectivityManager
++import android.net.InetAddresses
++import android.net.Network
++import android.net.NetworkCapabilities
++import android.net.RouteInfo
++import java.net.Inet4Address
++import java.net.Inet6Address
++import java.net.InetSocketAddress
++import java.net.NetworkInterface
++
++/** The only network consulted is the already authorized, bound session network. */
++internal class BoundControlRoute(context: Context, private val network: Network) {
++    private val cm = context.getSystemService(ConnectivityManager::class.java)
++
++    data class Check(val state: ControlRouteReadiness.Status, val address: InetSocketAddress? = null)
++
++    fun read(host: String, port: Int): Check {
++        val peer = runCatching { InetAddresses.parseNumericAddress(host.substringBefore('%')) }.getOrNull()
++            ?: return Check(ControlRouteReadiness.Status.NOT_UNICAST)
++        val scoped = host.substringAfter('%', "").let { if ('%' in host) it else null }
++        val snapshot = runCatching {
++            val manager = cm ?: return@runCatching null
++            val caps = manager.getNetworkCapabilities(network) ?: return@runCatching null
++            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
++                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@runCatching null
++            val properties = manager.getLinkProperties(network) ?: return@runCatching null
++            val iface = properties.interfaceName?.takeIf { it.isNotBlank() } ?: return@runCatching null
++            val index = if (peer is Inet6Address) NetworkInterface.getByName(iface)?.index ?: 0 else 0
++            ControlRouteReadiness.Snapshot(iface, index, properties.linkAddresses.map { it.address }) { dst ->
++                properties.routes.any { route ->
++                    route.`interface` == iface && !route.hasGateway() && route.destination.prefixLength > 0 &&
++                        route.type == RouteInfo.RTN_UNICAST && route.matches(dst)
++                }
++            }
++        }.getOrNull()
++        val decision = ControlRouteReadiness.inspect(peer, scoped, snapshot)
++        if (decision != ControlRouteReadiness.Status.READY || snapshot == null) return Check(decision)
++        val target = if (peer is Inet6Address)
++            Inet6Address.getByAddress(null, peer.address, snapshot.ifIndex) else peer
++        return Check(decision, InetSocketAddress(target, port))
++    }
++
++    fun readyV4(host: String, port: Int): Boolean = read(host, port).address?.address is Inet4Address
++}
+diff --git a/app/src/main/java/io/github/hypercar/net/ControlRouteReadiness.kt b/app/src/main/java/io/github/hypercar/net/ControlRouteReadiness.kt
+new file mode 100644
+index 0000000..a2a041a
+--- /dev/null
++++ b/app/src/main/java/io/github/hypercar/net/ControlRouteReadiness.kt
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: GPL-3.0-only
++package io.github.hypercar.net
++
++import java.net.Inet4Address
++import java.net.Inet6Address
++import java.net.InetAddress
++
++/** Conservative control-route check. These are candidates, not proof of authentication or reachability. */
++internal object ControlRouteReadiness {
++    data class Snapshot(
++        val iface: String?,
++        val ifIndex: Int,
++        val addresses: List<InetAddress>,
++        val onLink: (InetAddress) -> Boolean,
++    )
++    enum class Status { READY, MISSING_LINK, SCOPE_MISMATCH, MISSING_SOURCE, NO_ON_LINK_ROUTE, NOT_UNICAST }
++
++    fun inspect(peer: InetAddress, scope: String?, link: Snapshot?): Status {
++        if (peer.isAnyLocalAddress || peer.isLoopbackAddress || peer.isMulticastAddress)
++            return Status.NOT_UNICAST
++        if (peer !is Inet4Address && !(peer is Inet6Address && peer.isLinkLocalAddress))
++            return Status.NOT_UNICAST
++        if (link == null || link.iface.isNullOrBlank()) return Status.MISSING_LINK
++        val v6 = peer is Inet6Address
++        if (v6 && (link.ifIndex <= 0 || scope != null && scope != link.iface && scope.toIntOrNull() != link.ifIndex))
++            return Status.SCOPE_MISMATCH
++        if (link.addresses.any { it.address.contentEquals(peer.address) }) return Status.NOT_UNICAST
++        val source = if (!v6) link.addresses.any { it is Inet4Address && !it.isAnyLocalAddress && !it.isLoopbackAddress }
++        else link.addresses.any { it is Inet6Address && it.isLinkLocalAddress &&
++            (it.scopeId == 0 || it.scopeId == link.ifIndex) }
++        if (!source) return Status.MISSING_SOURCE
++        return if (link.onLink(peer)) Status.READY else Status.NO_ON_LINK_ROUTE
++    }
++}
+diff --git a/app/src/main/java/io/github/hypercar/net/SessionSocketLease.kt b/app/src/main/java/io/github/hypercar/net/SessionSocketLease.kt
+index 470d7f4..1aa0f06 100644
+--- a/app/src/main/java/io/github/hypercar/net/SessionSocketLease.kt
++++ b/app/src/main/java/io/github/hypercar/net/SessionSocketLease.kt
+@@ -2,11 +2,16 @@ package io.github.hypercar.net
+ 
+ import java.io.Closeable
+ import java.io.IOException
++import kotlinx.coroutines.channels.Channel
+ import kotlinx.coroutines.delay
++import kotlinx.coroutines.withTimeoutOrNull
+ 
+ /** Captures one session's network; cancelling it never changes another session's lease. */
+ internal class SessionSocketLease<N>(val network: N, rfcommRegistration: Long? = null) {
+     private val lock = Any()
++    private val networkChange = Channel<Unit>(Channel.CONFLATED)
++    fun signalNetworkChange() { networkChange.trySend(Unit) }
++    suspend fun awaitNetworkChangeOrPoll() { withTimeoutOrNull(400L) { networkChange.receiveCatching() } }
+     @Volatile private var active = true
+     val isActive: Boolean get() = active && rfcommTargetCurrent
+     @Volatile private var transportEnded = false
+@@ -70,7 +75,7 @@ internal class SessionSocketLease<N>(val network: N, rfcommRegistration: Long? =
+         }
+     }
+ 
+-    fun invalidate() = synchronized(lock) { active = false }
++    fun invalidate() = synchronized(lock) { active = false; signalNetworkChange() }
+ 
+     private fun checkActive() {
+         if (!isActive) throw IOException("session socket lease closed")
+diff --git a/app/src/main/java/io/github/hypercar/session/AirplayEndpointConnector.kt b/app/src/main/java/io/github/hypercar/session/AirplayEndpointConnector.kt
+index a0390d5..58f0246 100644
+--- a/app/src/main/java/io/github/hypercar/session/AirplayEndpointConnector.kt
++++ b/app/src/main/java/io/github/hypercar/session/AirplayEndpointConnector.kt
+@@ -65,6 +65,7 @@ internal suspend fun <P, T> handOffControlSocket(
+ }
+ 
+ internal open class AirplayEndpointChanged : CancellationException()
++internal class ScopedControlRoutePending : java.io.IOException()
+ 
+ internal class AirplayPortChanged(val route: AirplayTarget) : AirplayEndpointChanged()
+ 
+@@ -153,8 +154,9 @@ internal class AirplayEndpointHints(private val defaultPort: Int = 7000) {
+         advertised[EndpointScope.addressKey(target.host) ?: target.host] = target
+         return target
+     }
+-    fun invited(host: String): AirplayTarget = advertised[EndpointScope.addressKey(host) ?: host]
+-        ?.takeIf { it.sourceIsCurrent } ?: AirplayTarget(host, defaultPort)
++    fun advertisedFor(host: String): AirplayTarget? = advertised[EndpointScope.addressKey(host) ?: host]
++        ?.takeIf { it.sourceIsCurrent }
++    fun invited(host: String): AirplayTarget = advertisedFor(host) ?: AirplayTarget(host, defaultPort)
+ }
+ 
+ // The inbox is FIFO. A cache probe must leave its latest 0x4301 override for
+@@ -175,6 +177,7 @@ internal class AirplayEndpointConnector<T>(
+     private val pause: suspend () -> Unit,
+     private val networkHandle: Long? = null,
+     private val allowTarget: (AirplayTarget) -> Boolean = { true },
++    private val routeReady: (AirplayTarget) -> Boolean = { true },
+ ) {
+     data class Connected<T>(val target: AirplayTarget, val socket: T)
+ 
+@@ -189,8 +192,8 @@ internal class AirplayEndpointConnector<T>(
+     /** A verified discovery route gets one dial before control returns to the invitation loop. */
+     suspend fun connectOnce(target: AirplayTarget): Connected<T>? {
+         checkCurrent()
+-        if (availableTargets(listOf(target)).isEmpty()) return null
+-        val socket = open(target) ?: return null
++        if (availableTargets(listOf(target)).isEmpty() || !routeReady(target)) return null
++        val socket = try { open(target) } catch (_: ScopedControlRoutePending) { return null } ?: return null
+         var accepted = false
+         try {
+             checkCurrent()
+@@ -207,7 +210,6 @@ internal class AirplayEndpointConnector<T>(
+         var candidates = availableTargets(initial)
+         var discovered = emptyList<AirplayTarget>()
+         var nextDiscoveryAt = now()
+-        var attempted = false
+         val invalidated = mutableSetOf<AirplayTarget>()
+         // A live activation owns its own invitation, validation and dial window. Only
+         // reuse a cache dial if it already connected to the route just confirmed.
+@@ -226,15 +228,18 @@ internal class AirplayEndpointConnector<T>(
+         }
+         retry@ while (candidates.isNotEmpty()) {
+             checkCurrent()
+-            if (attempted && now() >= deadline) return null
++            if (now() >= deadline) return null
+             val fresh = freshTargets() ?: return null
+             if (fresh.isNotEmpty()) candidates = fresh
+             for (target in candidates) {
+                 checkCurrent()
+-                if (!target.sourceIsCurrent || !allowTarget(target)) continue
+-                if (attempted && now() >= deadline) return null
+-                attempted = true
+-                val socket = open(target)
++                if (!target.sourceIsCurrent || (networkHandle != null && !target.allowsNetwork(networkHandle)) ||
++                    !allowTarget(target) || !routeReady(target)) continue
++                if (now() >= deadline) return null
++                val socket = try { open(target) } catch (_: ScopedControlRoutePending) {
++                    // The live route changed after the initial check. Do not invalidate peer evidence.
++                    continue
++                }
+                 if (socket != null) {
+                     var accepted = false
+                     try {
+diff --git a/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt b/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt
+index 7191a10..7e67119 100644
+--- a/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt
++++ b/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt
+@@ -48,6 +48,9 @@ import io.github.hypercar.iap2.Iap2EndpointUpdate
+ import io.github.hypercar.iap2.RfcommClose
+ import io.github.hypercar.iap2.Iap2WifiCredentialHistory
+ import io.github.hypercar.net.BluetoothMac
++import io.github.hypercar.net.BoundControlRoute
++import io.github.hypercar.net.ControlRouteReadiness
++import io.github.hypercar.net.EndpointScope
+ import io.github.hypercar.net.AirplayServiceProbe
+ import io.github.hypercar.net.CarPlayCtrlAdvertiser
+ import io.github.hypercar.net.CarWifiApMemory
+@@ -3056,6 +3059,8 @@ object HyperCarRepo {
+             }
+             override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) {
+                 if (network != expected || sessionNetworkMonitor !== this) return
++                if (boundNetwork == network && wifiLosses === losses)
++                    sessionSockets?.takeIf { it.network == network }?.signalNetworkChange()
+                 ctrlAdvertiser?.let { advertiser ->
+                     synchronized(advertiser) {
+                         if (sessionNetworkMonitor === this && boundNetwork == network && ctrlAdvertiser === advertiser)
+@@ -4309,7 +4314,9 @@ object HyperCarRepo {
+                     val candidatePorts = if (mdnsEndpoint != null) {
+                         listOf(mdnsEndpoint.port)
+                     } else if (haveEndpoint) {
+-                        listOfNotNull(endpoint.airPlayPort, candidate.fallbackPort).distinct()
++                        if (headUnit.id == HeadUnitProfiles.BMW_ID85.id &&
++                            endpoint.ipAddresses.any(EndpointScope::isLinkLocal)) listOf(endpoint.airPlayPort)
++                        else listOfNotNull(endpoint.airPlayPort, candidate.fallbackPort).distinct()
+                     } else {
+                         headUnit.fallbackAirplayPorts.distinct().ifEmpty { listOf(7000) }
+                     }
+@@ -6795,6 +6802,17 @@ object HyperCarRepo {
+             initial.distinctBy { it.host }.forEach(hints::advertised)
+         }
+         var tries = 0
++        val requireScopedRoute = profile == HeadUnitProfiles.BMW_ID85.id &&
++            initial.any { EndpointScope.isLinkLocal(it.host) }
++        val route = if (requireScopedRoute) BoundControlRoute(context, sockets.network) else null
++        val lastRouteState = mutableMapOf<AirplayTarget, ControlRouteReadiness.Status>()
++        val dialDeadline = SystemClock.elapsedRealtime() + AIRPLAY_CONNECT_WINDOW_MILLIS
++        fun scopedAddress(target: AirplayTarget): InetSocketAddress? {
++            val check = route?.read(target.host, target.port) ?: return null
++            if (lastRouteState.put(target, check.state) != check.state)
++                log("SCOPED-CONTROL-ROUTE: state=${check.state} family=${if (EndpointScope.isLinkLocal(target.host)) "V6_LL" else "V4"}")
++            return check.address
++        }
+         val connector = AirplayEndpointConnector(
+             current = {
+                 val current = connectionAttemptId == attempt && sessionLive.get() &&
+@@ -6807,8 +6825,14 @@ object HyperCarRepo {
+             now = { SystemClock.elapsedRealtime() },
+             open = { target: AirplayTarget ->
+                 tries++
+-                openControlFd(context, sockets, target.host, target.port,
+-                    if (tries == 1) CONTROL_CONNECT_TIMEOUT_MILLIS.toInt() else AIRPLAY_CONNECT_RETRY_TIMEOUT_MILLIS.toInt()) {
++                val ordinaryTimeout = if (tries == 1) CONTROL_CONNECT_TIMEOUT_MILLIS.toInt() else AIRPLAY_CONNECT_RETRY_TIMEOUT_MILLIS.toInt()
++                val budget = if (route == null) ordinaryTimeout else
++                    (dialDeadline - SystemClock.elapsedRealtime()).coerceAtMost(ordinaryTimeout.toLong()).toInt()
++                if (budget <= 0) throw ScopedControlRoutePending()
++                openControlFd(context, sockets, target.host, target.port, budget,
++                    scopedTarget = if (route == null) null else {
++                        { scopedAddress(target) ?: throw ScopedControlRoutePending() }
++                    }) {
+                     checkBeforeDial()
+                     if (checkDiscoveryRoute != null) {
+                         checkDiscoveryRoute(target)
+@@ -6826,9 +6850,16 @@ object HyperCarRepo {
+                 val report = lateAirplayEndpoint.reportForAirplayDial(fromCache)
+                 val late = lateAirplayTarget(context, sockets.network, report, next?.host, preferredRoute = connectedCache)
+                     ?.takeUnless { skipAttemptedPort(it) { next } }
+-                val newInvite = if (invitation == null) next?.let { hints.invitation(it, it.host) } else null
++                val newInvite = if (invitation != null) null else next?.let {
++                    if (route == null) hints.invitation(it, it.host) else
++                        hints.advertisedFor(it.host)?.takeIf { hinted -> hinted.allowsNetwork(sockets.network.networkHandle) }
++                            ?.let { hints.invitation(it, it.host) }
++                }
+                 when {
+-                    late != null -> { log("ENDPOINT: 本轮 iAP2 更新 → $late"); listOf(hints.advertised(late)) }
++                    late != null && (route == null || late.sourceGeneration != null || late.verifiedNetworkHandle != null) -> {
++                        log("ENDPOINT: 本轮 iAP2 更新 → $late")
++                        listOf(hints.advertised(late))
++                    }
+                     newInvite != null -> {
+                         val target = newInvite
+                         log("ENDPOINT: 新 ctrl 邀请 → $target（同地址保留明确端口）")
+@@ -6844,30 +6875,46 @@ object HyperCarRepo {
+                 val invitedHost = usableCtrlInvitation(advertiser, invitation)?.host
+                 val identity = io.github.hypercar.iap2.Iap2Peer.softwareIdentityFor(coordinator?.activePeerAddress ?: peer)
+                 log("ENDPOINT: 旧目标暂不可用，在网络 #${sockets.network} 重新查询 _airplay._tcp（最多 ${timeout}ms）")
+-                val fresh = AirplayServiceProbe(context, ::log).browse(sockets.network, timeout, strictNetwork = true) { endpoint ->
+-                    (invitedHost == null || endpoint.addresses.any { address ->
++                val fresh = AirplayServiceProbe(context, ::log).browse(sockets.network, timeout, strictNetwork = true,
++                    continueQuery = { sockets.isActive && sockets.network == boundNetwork }) { endpoint ->
++                    val matched = when {
++                        route == null -> true
++                        invitedHost != null -> endpoint.addresses.any { EndpointScope.sameAddressOnNetwork(it, invitedHost) }
++                        else -> endpoint.addresses.any { address ->
++                            initial.any { EndpointScope.sameAddressOnNetwork(address, it.host) }
++                        } && endpoint.addresses.any { route.readyV4(it, endpoint.port) }
++                    }
++                    matched && (invitedHost == null || endpoint.addresses.any { address ->
+                         io.github.hypercar.net.EndpointScope.sameAddressOnNetwork(address, invitedHost)
+                     }) &&
+                         io.github.hypercar.headunit.ReceiverCompatibility.matchesAirplayService(profile, identity, endpoint.instance, endpoint.model)
+                 }
+                 if (fresh != null) {
+                     log("ENDPOINT: 重新发现 → ${fresh.host}:${fresh.port}（${fresh.instance}）")
+-                    val addresses = if (invitedHost == null) fresh.addresses else listOf(invitedHost)
++                    val addresses = when {
++                        invitedHost != null -> listOf(invitedHost)
++                        route != null -> fresh.addresses.filter { route.readyV4(it, fresh.port) }
++                        else -> fresh.addresses
++                    }
+                     addresses.map { hints.advertised(AirplayTarget(it, fresh.port, sockets.network.networkHandle)) }
+                 } else {
+                     log("ENDPOINT: 无新服务，保留 ctrl 广播与 iAP2，限时等待新端点/服务启动")
+                     emptyList()
+                 }
+             },
+-            pause = { delay(400) },
++            pause = { if (route == null) delay(400) else sockets.awaitNetworkChangeOrPoll() },
+             networkHandle = sockets.network.networkHandle,
++            routeReady = { target -> route == null || scopedAddress(target) != null },
+             allowTarget = { target -> singleDiscoveryDial ||
+                 !skipAttemptedPort(target) { usableCtrlInvitation(advertiser, invitation) } },
+         )
+         if (singleDiscoveryDial) return connector.connectOnce(initial.single())
+         val recoveryRoute = lateAirplayTarget(context, sockets.network, retainedAirplayAddress(),
+             usableCtrlInvitation(advertiser, invitation)?.host)
+-        return connector.connect(listOfNotNull(recoveryRoute) + initial, AIRPLAY_CONNECT_WINDOW_MILLIS, fromCache)
++        val fallback = recoveryRoute?.takeIf {
++            route == null || it.sourceGeneration != null || it.verifiedNetworkHandle != null
++        }
++        return connector.connect(listOfNotNull(fallback) + initial, AIRPLAY_CONNECT_WINDOW_MILLIS, fromCache)
+     }
+ 
+     /** 本轮控制连接与后续媒体连接共用固定 Network，不轮询其他 Wi-Fi/默认网络。 */
+@@ -6877,6 +6924,7 @@ object HyperCarRepo {
+         host: String,
+         port: Int,
+         timeoutMillis: Int = CONTROL_CONNECT_TIMEOUT_MILLIS.toInt(),
++        scopedTarget: (() -> InetSocketAddress)? = null,
+         beforeConnect: () -> Unit = {},
+     ): Int? {
+         var acquiredFd: Int? = null
+@@ -6884,10 +6932,12 @@ object HyperCarRepo {
+             return withContext(Dispatchers.IO) {
+                 val startedAt = SystemClock.elapsedRealtime()
+                 try {
+-                    val fd = openTcpFd(sockets, host, port, timeoutMillis, beforeConnect)
++                    val fd = openTcpFd(sockets, host, port, timeoutMillis, scopedTarget = scopedTarget, beforeConnect = beforeConnect)
+                     acquiredFd = fd
+                     log("NET +${stageMs()}ms ✓ $host:$port 已连通（固定网络 #${sockets.network}，耗时 ${SystemClock.elapsedRealtime()-startedAt}ms，fd=$fd）")
+                     fd
++                } catch (pending: ScopedControlRoutePending) {
++                    throw pending
+                 } catch (cancelled: CancellationException) {
+                     throw cancelled
+                 } catch (error: Exception) {
+@@ -7011,21 +7061,25 @@ object HyperCarRepo {
+     @Volatile private var sessionSockets: SessionSocketLease<Network>? = null
+ 
+     private fun openTcpFd(sockets: SessionSocketLease<Network>, host: String, port: Int, timeout: Int,
+-        beforeConnect: () -> Unit = {}): Int =
+-        sockets.open(
++        scopedTarget: (() -> InetSocketAddress)? = null,
++        beforeConnect: () -> Unit = {}): Int {
++        scopedTarget?.invoke() // Do not create a socket for a route already known to be unavailable.
++        return sockets.open(
+             create = { Socket() },
+             bind = { network, socket -> network.bindSocket(socket) },
+             connect = {
+                 it.tcpNoDelay = true
+-                val target = resolveEndpoint(host, port, sockets.network)
++                val resolved = if (scopedTarget == null) resolveEndpoint(host, port, sockets.network) else null
+                 beforeConnect()
+-                it.connect(target, timeout.coerceAtLeast(1_000))
++                val target = resolved ?: checkNotNull(scopedTarget).invoke()
++                it.connect(target, timeout.coerceAtLeast(if (scopedTarget == null) 1_000 else 1))
+             },
+             handoff = { socket ->
+                 val fd = ParcelFileDescriptor.fromSocket(socket).detachFd()
+                 fd
+             },
+         )
++    }
+ 
+     private fun pairingRecoveryAllowed(
+         recovery: ReceiverKeyRecovery, receiver: String, current: CarPlayEndpoint, network: Network,
+diff --git a/app/src/test/java/io/github/hypercar/session/ScopedControlRouteTest.kt b/app/src/test/java/io/github/hypercar/session/ScopedControlRouteTest.kt
+new file mode 100644
+index 0000000..11eff09
+--- /dev/null
++++ b/app/src/test/java/io/github/hypercar/session/ScopedControlRouteTest.kt
+@@ -0,0 +1,103 @@
++// SPDX-License-Identifier: GPL-3.0-only
++package io.github.hypercar.session
++
++import io.github.hypercar.net.ControlRouteReadiness
++import io.github.hypercar.net.SessionSocketLease
++import java.net.Inet6Address
++import java.net.InetAddress
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.withTimeout
++import org.junit.Assert.*
++import org.junit.Test
++
++class ScopedControlRouteTest {
++    private val ll = InetAddress.getByName("fe80::44")
++    private val v4 = InetAddress.getByName("192.0.2.7")
++    private val ready = ControlRouteReadiness.Status.READY
++    private val bound = 13L
++    private val initial = AirplayTarget("fe80::44", 32113, bound)
++    private val observedV4 = AirplayTarget("192.0.2.7", 32115, bound)
++
++    private fun snapshot(vararg addresses: String, iff: String = "synthetic", index: Int = 12,
++        route: Boolean = true) = ControlRouteReadiness.Snapshot(iff, index, addresses.map(InetAddress::getByName)) { route }
++    private fun inspect(scope: String? = null, snap: ControlRouteReadiness.Snapshot?) =
++        ControlRouteReadiness.inspect(ll, scope, snap)
++
++    @Test fun ipv4OnlyAndGlobalV6AreNotSourceForLinkLocal() {
++        val link = snapshot("192.0.2.8", "2001:db8::12")
++        assertEquals(ControlRouteReadiness.Status.MISSING_SOURCE, inspect(null, link))
++        assertEquals(ready, ControlRouteReadiness.inspect(v4, null, link))
++    }
++
++    @Test fun routeRequiresExplicitZoneAndOnLinkEvidence() {
++        val link = snapshot("fe80::a")
++        assertEquals(ready, inspect("synthetic", link))
++        assertEquals(ready, inspect("12", link))
++        assertEquals(ControlRouteReadiness.Status.SCOPE_MISMATCH, inspect("other", link))
++        assertEquals(ControlRouteReadiness.Status.MISSING_LINK, inspect(null, null))
++        assertEquals(ControlRouteReadiness.Status.NO_ON_LINK_ROUTE, inspect(null, snapshot("fe80::a", route = false)))
++        assertEquals(ControlRouteReadiness.Status.NOT_UNICAST, inspect(null, snapshot("fe80::44")))
++        val wrongScope = Inet6Address.getByAddress(null, InetAddress.getByName("fe80::a").address, 4)
++        assertEquals(ControlRouteReadiness.Status.MISSING_SOURCE, inspect(null, link.copy(addresses = listOf(wrongScope))))
++    }
++
++    @Test fun ipFamilyMissingGetsNoSocketAndDoesNotPoisonEndpointWhileWaiting() = runBlocking {
++        var time = 0L
++        val opened = mutableListOf<AirplayTarget>()
++        val invalidated = mutableListOf<AirplayTarget>()
++        val connector = AirplayEndpointConnector(current = { true }, now = { time },
++            open = { address -> opened += address; 91 }, close = { _: Int -> fail() },
++            invalidate = { invalidated += it }, updates = { emptyList() }, discover = { emptyList() },
++            pause = { time += 400 }, networkHandle = bound, routeReady = { time >= 1_600 })
++        assertEquals(initial, connector.connect(listOf(initial), 8_000)?.target)
++        assertEquals(1_600, time.toInt())
++        assertEquals(listOf(initial), opened)
++        assertTrue(invalidated.isEmpty())
++    }
++
++    @Test fun unreachableFamilyTimesOutWithoutDial() = runBlocking {
++        var time = 0L
++        val c = AirplayEndpointConnector<Int>(current = { true }, now = { time },
++            open = { error("no socket on unavailable route") }, close = {}, invalidate = { fail() },
++            updates = { emptyList() }, discover = { emptyList() }, pause = { time += 400 }, routeReady = { false })
++        assertNull(c.connect(listOf(initial), 8_000))
++        assertNull(c.connectOnce(initial))
++        assertEquals(8_000, time.toInt())
++    }
++
++    @Test fun discoveryCanSupplyVerifiedIPv4ButNeverUnrelatedNetwork() = runBlocking {
++        val opened = mutableListOf<AirplayTarget>()
++        val foreign = observedV4.copy(verifiedNetworkHandle = 14)
++        val c = AirplayEndpointConnector(current = { true }, now = { 0L },
++            open = { target -> opened += target; 7 }, close = { _: Int -> fail() }, invalidate = { fail() },
++            updates = { emptyList() }, discover = { listOf(foreign, observedV4) }, pause = { error("late alternative available") },
++            networkHandle = bound, routeReady = { it != initial })
++        assertEquals(observedV4, c.connect(listOf(initial), 8_000)?.target)
++        assertEquals(listOf(observedV4), opened)
++        val hints = AirplayEndpointHints()
++        assertNull(hints.advertisedFor(observedV4.host))
++        hints.advertised(observedV4)
++        assertEquals(32115, hints.advertisedFor(observedV4.host)?.port)
++    }
++
++    @Test fun routeDisappearsBeforeConnectAndNewAttemptStopsOldRetry() = runBlocking {
++        var session = true
++        var opens = 0
++        val c = AirplayEndpointConnector<Int>(current = { session }, now = { 0L },
++            open = { opens++; throw ScopedControlRoutePending() }, close = {}, invalidate = { fail("not a peer failure") },
++            updates = { emptyList() }, discover = { emptyList() }, pause = { session = false })
++        assertTrue(runCatching { c.connect(listOf(initial), 8_000) }.exceptionOrNull() is CancellationException)
++        assertEquals(1, opens)
++    }
++
++    @Test fun existingNetworkSignalWakesWithoutChangingNetwork() = runBlocking {
++        val lease = SessionSocketLease(bound)
++        lease.signalNetworkChange()
++        withTimeout(200) { lease.awaitNetworkChangeOrPoll() }
++        lease.invalidate()
++        withTimeout(200) { lease.awaitNetworkChangeOrPoll() }
++        assertEquals(bound, lease.network)
++        assertFalse(lease.isActive)
++    }
++}
+diff --git a/version.properties b/version.properties
+index 66bc6fa..e2834ea 100644
+--- a/version.properties
++++ b/version.properties
+@@ -2,5 +2,5 @@
+ # Bump both values once per uncommitted local build/install batch; see AGENTS.md.
+ # Rebuilds in the same batch keep the version; commit this file with the code.
+ # versionCode stays above existing local installs; it is independent of the display number.
+-versionName=0.1.0.697
+-versionCode=10793
++versionName=0.1.0.698
++versionCode=10794
