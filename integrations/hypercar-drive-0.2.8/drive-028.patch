@@ -1,0 +1,1580 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 80987ce..b99d29b 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -35,6 +35,9 @@ android {
+         targetSdk = 34
+         versionCode = appVersionCode
+         versionName = appVersionName
++        val sourceStamp = providers.gradleProperty("linkprobe.commit").orNull ?: "UNKNOWN"
++        require(sourceStamp == "UNKNOWN" || sourceStamp.matches(Regex("[a-f0-9]{7,40}")))
++        buildConfigField("String", "LINKPROBE_COMMIT", "\"$sourceStamp\"")
+ 
+         ndk {
+             abiFilters += "arm64-v8a"
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 534e7a3..9fcfbe8 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -141,6 +141,8 @@
+             android:exported="false"
+             android:foregroundServiceType="dataSync" />
+ 
++        <activity android:name=".gate.FinalGateActivity" android:exported="false"
++            android:windowSoftInputMode="adjustResize" />
+         <activity
+             android:name=".ui.MainActivity"
+             android:exported="true"
+diff --git a/app/src/main/java/io/github/hypercar/gate/AndroidRoute.kt b/app/src/main/java/io/github/hypercar/gate/AndroidRoute.kt
+new file mode 100644
+index 0000000..6df4e05
+--- /dev/null
++++ b/app/src/main/java/io/github/hypercar/gate/AndroidRoute.kt
+@@ -0,0 +1,97 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// LinkProbe 2026-12-16. Framework snapshots and bound TCP results are distinct observations.
++package io.github.hypercar.gate
++
++import android.net.*
++import android.os.Build
++import android.os.SystemClock
++import io.github.hypercar.net.ControlRouteReadiness.Status
++import java.net.*
++
++internal fun wifi(caps: NetworkCapabilities?) = caps != null &&
++    caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
++    !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
++    !caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
++
++internal fun failure(e: Throwable): Code {
++    val causes = generateSequence(e) { it.cause }.take(8).toList()
++    val errno = causes.filterIsInstance<android.system.ErrnoException>().firstOrNull()?.errno
++    return when {
++        causes.any { it is SecurityException } -> Code.PERMISSION_DENIED
++        causes.any { it is UnsupportedOperationException } -> Code.API_UNSUPPORTED
++        causes.any { it is SocketTimeoutException } || errno == android.system.OsConstants.ETIMEDOUT -> Code.TCP_TIMEOUT
++        errno == android.system.OsConstants.ENETUNREACH || causes.any { it.message?.contains("ENETUNREACH") == true } -> Code.TCP_ENETUNREACH
++        errno == android.system.OsConstants.ECONNREFUSED || causes.any { it.message?.contains("ECONNREFUSED") == true } -> Code.TCP_REFUSED
++        else -> Code.TCP_ERROR
++    }
++}
++
++internal fun LinkProperties.paths(): List<BenchPolicy.Prefix>? {
++    if (Build.VERSION.SDK_INT < 33) return null // reject/excluded route type not visible everywhere.
++    return routes.map { r -> BenchPolicy.Prefix(r.destination.address, r.destination.prefixLength,
++        r.`interface`.orEmpty(), !r.hasGateway() && r.type == RouteInfo.RTN_UNICAST) }
++}
++
++internal class AndroidRoute(private val manager: ConnectivityManager, private val net: Network,
++    private val lease: LeaseKey, private val current: () -> Boolean) : RouteObserver {
++    @Volatile private var cancelled = false
++    override fun cancel(key: LeaseKey) { if (key == lease) cancelled = true }
++    private fun live(key: LeaseKey) = !cancelled && current() && key == lease && net.networkHandle == key.networkHandle
++    override fun snapshot(key: LeaseKey): LinkFacts? {
++        if (!live(key) || !wifi(manager.getNetworkCapabilities(net))) return null
++        val p = manager.getLinkProperties(net) ?: return null
++        return inspect(key, p)
++    }
++    fun inspect(key: LeaseKey, p: LinkProperties): LinkFacts? {
++        if (!live(key) || key.iface.isEmpty() || p.interfaceName != key.iface) return null
++        fun proof(value: Boolean) = if (value) Evidence.PRESENT else Evidence.ABSENT
++        val index = runCatching { NetworkInterface.getByName(key.iface)?.index }.getOrNull()
++        val ips = p.linkAddresses.map { it.address }
++        val ll = ips.filterIsInstance<Inet6Address>().filter { it.isLinkLocalAddress }
++        val source = if (ll.isNotEmpty() && (index == null || index <= 0)) Evidence.UNKNOWN
++            else proof(ll.any { it.scopeId == 0 || it.scopeId == index })
++        val v6 = p.paths()?.let { paths ->
++            proof(paths.any { r -> r.iface == key.iface && r.direct && r.host is Inet6Address &&
++                r.host.isLinkLocalAddress && r.bits in 10..128 })
++        } ?: Evidence.UNKNOWN
++        return LinkFacts(key, proof(ips.any { it is Inet4Address && !it.isAnyLocalAddress && !it.isLoopbackAddress }),
++            source, v6, SystemClock.elapsedRealtime()).takeIf { live(key) }
++    }
++
++    companion object {
++        fun observe(manager: ConnectivityManager, net: Network, id: Long, token: Stamp?, p: LinkProperties? = null) {
++            if (token == null) return
++            // NetworkCallback supplies its own LinkProperties. No synchronous re-query in that callback.
++            val facts = runCatching {
++                val props = p ?: manager.getLinkProperties(net) ?: return@runCatching null
++                val key = LeaseKey(id, token.generation, net.networkHandle, props.interfaceName.orEmpty())
++                val observer = AndroidRoute(manager, net, key) { CarLog.token(id, net.networkHandle) == token }
++                try { if (p != null) observer.inspect(key, p) else observer.snapshot(key) }
++                finally { observer.cancel(key) }
++            }.getOrNull()
++            CarLog.network(token, Stage.LINK_PROPERTIES, if (facts == null) Result.UNKNOWN else Result.PASS,
++                if (facts == null) Code.ROUTE_UNKNOWN else Code.OK)
++            fun item(stage: Stage, ev: Evidence?, missing: Code) {
++                when (ev) {
++                    Evidence.PRESENT -> CarLog.network(token, stage, Result.PASS, Code.OK)
++                    Evidence.ABSENT -> CarLog.network(token, stage, Result.WAIT, missing)
++                    else -> CarLog.network(token, stage, Result.UNKNOWN, Code.ROUTE_UNKNOWN)
++                }
++            }
++            item(Stage.CAR_V4_SOURCE, facts?.v4, Code.SOURCE_MISSING)
++            item(Stage.CAR_V6_SOURCE, facts?.v6LinkLocal, Code.SOURCE_MISSING)
++            item(Stage.CAR_V6_ROUTE, facts?.v6OnLink, Code.ROUTE_MISSING)
++        }
++        fun gate(token: Stamp?, ipv6: Boolean, state: Status) {
++            val (result, code) = when (state) {
++                Status.READY -> Result.PASS to Code.READY_CANDIDATE
++                Status.MISSING_LINK -> Result.UNKNOWN to Code.ROUTE_UNKNOWN
++                Status.MISSING_SOURCE -> Result.WAIT to Code.SOURCE_MISSING
++                Status.NO_ON_LINK_ROUTE -> Result.WAIT to Code.ROUTE_MISSING
++                Status.SCOPE_MISMATCH -> Result.FAIL to Code.SCOPE_MISMATCH
++                Status.NOT_UNICAST -> Result.FAIL to Code.INVALID_PEER
++            }
++            CarLog.network(token, Stage.ROUTE_GATE, result, code, if (ipv6) Category.V6 else Category.V4)
++        }
++    }
++}
+diff --git a/app/src/main/java/io/github/hypercar/gate/BenchClient.kt b/app/src/main/java/io/github/hypercar/gate/BenchClient.kt
+new file mode 100644
+index 0000000..3df1569
+--- /dev/null
++++ b/app/src/main/java/io/github/hypercar/gate/BenchClient.kt
+@@ -0,0 +1,182 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// LinkProbe 2026-12-16. No process binding; one user-approved local target per tap.
++package io.github.hypercar.gate
++
++import android.content.Context
++import android.net.*
++import android.os.Build
++import android.os.SystemClock
++import io.github.hypercar.session.HyperCarRepo
++import java.net.*
++import java.util.concurrent.Executors
++import java.util.concurrent.TimeUnit
++
++internal class BenchClient(context: Context, private val family: Family, phone: Boolean,
++                          private val done: (String) -> Unit) {
++    private val manager = context.applicationContext.getSystemService(ConnectivityManager::class.java)
++    private val run = Reports.start(if (phone) Origin.BENCH_PHONE else Origin.HOST)
++    private val executor = Executors.newScheduledThreadPool(2)
++    private val deadline = SystemClock.elapsedRealtime() + 3500
++    private val socket = Socket()
++    private val signal = java.util.concurrent.Semaphore(0)
++    private val outcome = linkedMapOf<String, String>()
++    @Volatile private var closed = false
++    @Volatile private var watching = false
++    @Volatile private var selected: Network? = null
++    @Volatile private var activePath: BenchPolicy.Path? = null
++    private lateinit var peer: InetAddress
++    private fun remaining() = (deadline - SystemClock.elapsedRealtime()).toInt().also {
++        if (closed || it <= 0) throw SocketTimeoutException()
++    }
++    private fun visible(cm: ConnectivityManager) = cm.allNetworks.filter { wifi(cm.getNetworkCapabilities(it)) }
++    @Synchronized private fun note(step: String, value: Result, code: Code = Code.OK, kind: Kind = Kind.PUBLIC_API) {
++        if (closed) return
++        outcome[step] = if (value == Result.PASS) "通过" else code.name
++        run.note(Stage.valueOf("BENCH_${step}_$family"), value, code, kind,
++            if (family == Family.V4) Category.V4 else Category.V6)
++    }
++    @Synchronized fun cancel(code: Code = Code.USER_CANCELLED) {
++        if (closed) return
++        if (code != Code.OK) {
++            val stage = when {
++                code == Code.SOURCE_MISSING -> "SOURCE"
++                code in setOf(Code.ROUTE_UNKNOWN, Code.ROUTE_MISSING, Code.SCOPE_MISMATCH, Code.API_UNSUPPORTED) -> "ROUTE"
++                !outcome.containsKey("INPUT") -> "INPUT"
++                activePath == null -> "END"
++                !outcome.containsKey("BIND") -> "BIND"
++                !outcome.containsKey("TCP") -> "TCP"
++                else -> "ACK"
++            }
++            note(stage, when (code) {
++                Code.API_UNSUPPORTED, Code.SCOPE_MISMATCH -> Result.UNSUPPORTED
++                Code.ROUTE_UNKNOWN -> Result.UNKNOWN
++                else -> Result.FAIL
++            }, code)
++        }
++        closed = true
++        run.finish()
++        runCatching { socket.close() }
++        if (watching) runCatching { manager?.unregisterNetworkCallback(callback) }
++        executor.shutdownNow()
++        done(outcome.map { (k,v) -> (labels[k] ?: k) + "：" + v }.joinToString("  "))
++    }
++    private fun decision(key: LeaseKey, props: LinkProperties): BenchPolicy.Decision {
++        val index = if (family == Family.V6 && peer.isLinkLocalAddress)
++            runCatching { NetworkInterface.getByName(key.iface)?.index }.getOrNull() ?: 0 else 0
++        val local = props.linkAddresses.map { BenchPolicy.Prefix(it.address, it.prefixLength, key.iface) }
++        return BenchPolicy.gate(key, key.copy(iface = props.interfaceName.orEmpty()), peer, index, local, props.paths())
++    }
++    private val callback = object : ConnectivityManager.NetworkCallback() {
++        override fun onAvailable(network: Network) {
++            if (network != selected) cancel(Code.MULTIPLE_WIFI)
++        }
++        override fun onLost(network: Network) { if (network == selected) cancel(Code.NETWORK_CHANGED) }
++        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
++            if (network == selected && !wifi(caps)) cancel(Code.NETWORK_CHANGED)
++        }
++        override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) {
++            if (network != selected || closed) return
++            val path = activePath
++            if (path != null && runCatching { decision(path.key, props).path }.getOrNull() != path)
++                cancel(Code.NETWORK_CHANGED)
++            else signal.release()
++        }
++    }
++    private fun ready(cm: ConnectivityManager, net: Network, key: LeaseKey): BenchPolicy.Decision {
++        remaining()
++        if (HyperCarRepo.hasCurrentSession || visible(cm).singleOrNull() != net)
++            return BenchPolicy.Decision(RouteGate.LOST, "NETWORK_CHANGED")
++        val props = cm.getLinkProperties(net) ?: return BenchPolicy.Decision(RouteGate.UNKNOWN, "ROUTE_UNKNOWN")
++        return decision(key, props)
++    }
++    @Synchronized private fun watch(cm: ConnectivityManager) {
++        if (closed) return
++        cm.registerNetworkCallback(NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
++            .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).build(), callback)
++        watching = true
++    }
++    fun start(host: String, port: String, code: String, approved: Boolean) {
++        if (deadline <= SystemClock.elapsedRealtime()) return cancel(Code.TCP_TIMEOUT)
++        executor.schedule({ cancel(Code.TCP_TIMEOUT) }, (deadline-SystemClock.elapsedRealtime()).coerceAtLeast(1), TimeUnit.MILLISECONDS)
++        executor.execute {
++            try { exchange(host.trim(), port, code, approved) }
++            catch (e: Exception) {
++                if (!closed) cancel(when(e) {
++                    is IllegalArgumentException -> Code.INVALID_INPUT
++                    else -> failure(e)
++                })
++            }
++        }
++    }
++
++    private fun exchange(host: String, portText: String, code: String, approved: Boolean) {
++        if (!approved) return cancel()
++        if (Build.VERSION.SDK_INT < 33 || manager == null) return cancel(Code.API_UNSUPPORTED)
++        if (host.length > 45 || '%' in host || !InetAddresses.isNumericAddress(host) ||
++            (family == Family.V4 && ':' in host)) return cancel(Code.INVALID_PEER)
++        peer = InetAddresses.parseNumericAddress(host)
++        val port = portText.toIntOrNull()?.takeIf { it in 1024..65535 } ?: return cancel(Code.INVALID_INPUT)
++        if (!BenchPolicy.isLocal(peer, family)) return cancel(Code.INVALID_PEER)
++        val proof = Proof(code)
++        val candidates = visible(manager)
++        val guard = BenchPolicy.guard(candidates.size, true, approved)
++        if (guard != "OK") return cancel(Code.valueOf(guard))
++        val net = candidates.single()
++        val iface = manager.getLinkProperties(net)?.interfaceName?.takeIf { it.isNotBlank() }
++            ?: return cancel(Code.ROUTE_UNKNOWN)
++        selected = net
++        val key = LeaseKey(1, run.stamp().generation, net.networkHandle, iface)
++        note("INPUT", Result.PASS)
++        watch(manager)
++        fun fact(name: String, value: Evidence, missing: Code) {
++            when (value) {
++                Evidence.PRESENT -> note(name, Result.PASS)
++                Evidence.ABSENT -> note(name, Result.WAIT, missing)
++                Evidence.UNKNOWN -> note(name, Result.UNKNOWN, Code.ROUTE_UNKNOWN)
++            }
++        }
++        val waitUntil = SystemClock.elapsedRealtime() + 650
++        var state = ready(manager, net, key)
++        while (true) {
++            fact("SOURCE", state.source, Code.SOURCE_MISSING)
++            fact("ROUTE", state.route, Code.ROUTE_MISSING)
++            if (state.path != null) break
++            val left = waitUntil - SystemClock.elapsedRealtime()
++            if (left <= 0 || state.code !in setOf("SOURCE_MISSING", "ROUTE_MISSING", "ROUTE_UNKNOWN"))
++                return cancel(Code.valueOf(state.code))
++            signal.tryAcquire(minOf(160L, left), TimeUnit.MILLISECONDS)
++            state = ready(manager, net, key)
++        }
++        val path = checkNotNull(state.path)
++        activePath = path
++        val source = BenchPolicy.scoped(path.source.host, path.index)
++        val destination = BenchPolicy.scoped(peer, path.index)
++        fun current() = ready(manager, net, key).path == path
++        if (!current()) return cancel(Code.NETWORK_CHANGED)
++        try {
++            net.bindSocket(socket)
++            socket.bind(InetSocketAddress(source, 0))
++        } catch (e: Exception) {
++            return cancel(if (e is SecurityException) Code.PERMISSION_DENIED else Code.BIND_FAILED)
++        }
++        if (!current() || socket.localAddress != source) return cancel(Code.NETWORK_CHANGED)
++        note("BIND", Result.PASS, kind = Kind.SOCKET)
++        socket.connect(InetSocketAddress(destination, port), remaining())
++        if (!current() || socket.localAddress != source) return cancel(Code.NETWORK_CHANGED)
++        note("TCP", Result.PASS, kind = Kind.SOCKET)
++        socket.getOutputStream().apply { write(proof.request); flush() }
++        val match = proof.verify(socket.getInputStream()) { socket.soTimeout = remaining() }
++        if (!current()) return cancel(Code.NETWORK_CHANGED)
++        if (!match) return cancel(Code.BENCH_ACK_MISMATCH)
++        synchronized(this) {
++            remaining()
++            note("ACK", Result.PASS, kind = Kind.REMOTE_ACK)
++            cancel(Code.OK)
++        }
++    }
++
++    private companion object {
++        val labels = mapOf("INPUT" to "已选网络", "SOURCE" to "源地址", "ROUTE" to "直连路由",
++            "BIND" to "绑定", "TCP" to "TCP", "ACK" to "回执", "END" to "结束原因")
++    }
++}
+diff --git a/app/src/main/java/io/github/hypercar/gate/BenchPolicy.kt b/app/src/main/java/io/github/hypercar/gate/BenchPolicy.kt
+new file mode 100644
+index 0000000..82f05b1
+--- /dev/null
++++ b/app/src/main/java/io/github/hypercar/gate/BenchPolicy.kt
+@@ -0,0 +1,112 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// LinkProbe 2026-12-16. This code only serves the explicit off-car endpoint.
++package io.github.hypercar.gate
++
++import java.io.InputStream
++import java.net.*
++import java.security.MessageDigest
++import java.security.SecureRandom
++
++internal enum class Evidence { PRESENT, ABSENT, UNKNOWN }
++internal data class LeaseKey(val attempt: Long, val generation: Long, val networkHandle: Long, val iface: String)
++internal data class LinkFacts(val key: LeaseKey, val v4: Evidence, val v6LinkLocal: Evidence,
++    val v6OnLink: Evidence, val observedAtMs: Long)
++internal enum class RouteGate { READY_CANDIDATE, WAIT_SOURCE, WAIT_ROUTE, UNKNOWN, LOST, EXPIRED }
++internal interface RouteObserver {
++    fun snapshot(key: LeaseKey): LinkFacts?
++    fun cancel(key: LeaseKey)
++}
++internal enum class Family { V4, V6 }
++
++internal object BenchPolicy {
++    data class Prefix(val host: InetAddress, val bits: Int, val iface: String, val direct: Boolean = true) {
++        fun includes(ip: InetAddress): Boolean {
++            val a = host.address
++            val b = ip.address
++            if (a.size != b.size || bits !in 0..a.size * 8) return false
++            return (0 until bits).all { bit ->
++                ((a[bit/8].toInt() xor b[bit/8].toInt()) and (128 shr (bit % 8))) == 0
++            }
++        }
++        fun reserved(peer: InetAddress): Boolean {
++            if (peer !is Inet4Address || bits >= 31) return false
++            return listOf(false, true).any { one ->
++                (bits until 32).all { bit -> ((peer.address[bit/8].toInt() and (128 shr (bit % 8))) != 0) == one }
++            }
++        }
++    }
++
++    data class Path(val key: LeaseKey, val index: Int, val source: Prefix, val route: Prefix)
++    data class Decision(val gate: RouteGate, val code: String,
++                        val source: Evidence = Evidence.UNKNOWN, val route: Evidence = Evidence.UNKNOWN,
++                        val path: Path? = null)
++    fun isLocal(ip: InetAddress, family: Family) = when (family) {
++        Family.V4 -> ip is Inet4Address && (ip.isSiteLocalAddress || ip.isLinkLocalAddress)
++        Family.V6 -> ip is Inet6Address && (ip.isLinkLocalAddress || ip.address[0].toInt() and 0xfe == 0xfc)
++    }
++    fun guard(count: Int, granted: Boolean, confirmed: Boolean) = when {
++        !granted -> "PERMISSION_DENIED"
++        !confirmed -> "USER_CANCELLED"
++        count == 0 -> "WIFI_NOT_VISIBLE"
++        count != 1 -> "MULTIPLE_WIFI"
++        else -> "OK"
++    }
++    fun gate(key: LeaseKey, actual: LeaseKey?, peer: InetAddress, index: Int,
++             sources: List<Prefix>, routes: List<Prefix>?, expired: Boolean = false): Decision {
++        if (expired) return Decision(RouteGate.EXPIRED, "TCP_TIMEOUT")
++        if (key != actual) return Decision(RouteGate.LOST, "NETWORK_CHANGED")
++        if (key.iface.isBlank()) return Decision(RouteGate.UNKNOWN, "ROUTE_UNKNOWN")
++        val v6 = peer is Inet6Address
++        if (!isLocal(peer, if (v6) Family.V6 else Family.V4) ||
++            sources.any { it.host == peer }) return Decision(RouteGate.UNKNOWN, "INVALID_PEER")
++        if (peer is Inet6Address && peer.isLinkLocalAddress &&
++            (index <= 0 || (peer.scopeId != 0 && peer.scopeId != index))) return Decision(RouteGate.UNKNOWN, "SCOPE_MISMATCH")
++        val src = sources.filter {
++            it.iface == key.iface && it.bits > 0 && (it.includes(peer) || (v6 && peer.isLinkLocalAddress)) &&
++                isLocal(it.host, if (v6) Family.V6 else Family.V4) &&
++                (!v6 || peer.isLinkLocalAddress == it.host.isLinkLocalAddress) &&
++                (it.host !is Inet6Address || it.host.scopeId == 0 || it.host.scopeId == index)
++        }.maxByOrNull { it.bits }
++        // Longest matching route wins; a conflicting equal-length reject/gateway is not on-link.
++        val hits = routes?.filter { it.bits > 0 && it.includes(peer) }.orEmpty()
++        val best = hits.maxByOrNull { it.bits }
++        val route = best?.takeIf { r -> hits.filter { it.bits == r.bits }.all { it.direct && it.iface == key.iface } }
++        val se = if (src == null) Evidence.ABSENT else Evidence.PRESENT
++        val re = when { routes == null -> Evidence.UNKNOWN; route == null -> Evidence.ABSENT; else -> Evidence.PRESENT }
++        return when {
++            src == null -> Decision(RouteGate.WAIT_SOURCE, "SOURCE_MISSING", se, re)
++            routes == null -> Decision(RouteGate.UNKNOWN, "ROUTE_UNKNOWN", se, re)
++            route == null -> Decision(RouteGate.WAIT_ROUTE, "ROUTE_MISSING", se, re)
++            src.reserved(peer) || route.reserved(peer) -> Decision(RouteGate.UNKNOWN, "INVALID_PEER")
++            else -> Decision(RouteGate.READY_CANDIDATE, "READY_CANDIDATE", se, re, Path(key, index, src, route))
++        }
++    }
++    fun scoped(ip: InetAddress, index: Int): InetAddress =
++        if (ip is Inet6Address && ip.isLinkLocalAddress) Inet6Address.getByAddress(null, ip.address, index) else ip
++}
++
++/** Fixed frames. No variable payload, file, credentials, DNS or arbitrary send path. */
++internal class Proof(code: String, nonce: ByteArray = ByteArray(16).also { SecureRandom().nextBytes(it) }) {
++    init { require(code.matches(Regex("[0-9]{8}")) && nonce.size == 16) }
++    private fun ByteArray.hex() = joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
++    private val id = nonce.hex()
++    private fun line(tag: String, code: String): ByteArray {
++        val bytes = "$tag|$id|$code".toByteArray(Charsets.US_ASCII)
++        val digest = MessageDigest.getInstance("SHA-256").digest(bytes).hex()
++        bytes.fill(0)
++        return "$tag $id $digest\n".toByteArray(Charsets.US_ASCII)
++    }
++    val request = line("HP028", code)
++    private val expected = line("HP028-ACK", code)
++    fun verify(input: InputStream, beforeByte: () -> Unit): Boolean {
++        val line = ByteArray(128)
++        for (i in line.indices) {
++            beforeByte()
++            val b = input.read()
++            if (b < 0) return false
++            line[i] = b.toByte()
++            if (b == 10) return MessageDigest.isEqual(expected, line.copyOf(i + 1))
++        }
++        return false
++    }
++}
+diff --git a/app/src/main/java/io/github/hypercar/gate/FinalGateActivity.kt b/app/src/main/java/io/github/hypercar/gate/FinalGateActivity.kt
+new file mode 100644
+index 0000000..7307311
+--- /dev/null
++++ b/app/src/main/java/io/github/hypercar/gate/FinalGateActivity.kt
+@@ -0,0 +1,216 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// LinkProbe 2026-12-16. All reports stay local until a user explicitly selects a document.
++package io.github.hypercar.gate
++
++import android.content.Intent
++import android.media.MediaPlayer
++import android.os.Bundle
++import androidx.activity.ComponentActivity
++import androidx.activity.compose.setContent
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.text.input.PasswordVisualTransformation
++import androidx.compose.ui.text.input.VisualTransformation
++import androidx.compose.ui.unit.dp
++import androidx.lifecycle.lifecycleScope
++import io.github.hypercar.BuildConfig
++import io.github.hypercar.session.HyperCarRepo
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++
++@Composable internal fun FinalGateEntries(active: Boolean) {
++    val ctx = LocalContext.current
++    fun open(report: Boolean) {
++        ctx.startActivity(Intent(ctx, FinalGateActivity::class.java).putExtra("report", report))
++    }
++    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
++        OutlinedButton(onClick = { open(false) }, enabled = !active) { Text("离车网络测试") }
++        Button(onClick = { open(true) }) { Text("导出报告") }
++    }
++    if (active) Text("断开本次会话后可进行离车测试。")
++}
++
++class FinalGateActivity : ComponentActivity() {
++    private var client: BenchClient? = null
++    private var busy by mutableStateOf(false)
++    private var status by mutableStateOf("")
++    private var results by mutableStateOf(emptyMap<Family,String>())
++    private var preview by mutableStateOf<Export?>(null)
++    private var pending: Export? = null
++    private var speaker: MediaPlayer? = null
++    private var audioRun: Run? = null
++    private var playing by mutableStateOf(false)
++    private var ready by mutableStateOf(false)
++    private var audio by mutableStateOf("仅在手机本地播放，不发送到车机。")
++    private var phone by mutableStateOf(false)
++    private val save = registerForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
++        val report = pending
++        pending = null
++        if (report != null && uri != null) lifecycleScope.launch {
++            status = withContext(Dispatchers.IO) {
++                runCatching {
++                    report.save(checkNotNull(contentResolver.openOutputStream(uri, "wt")))
++                    "已保存 summary.json 和 timeline.jsonl。只需回传此压缩包，不要回传旧版原始日志。"
++                }.getOrDefault("未保存，请换一个可写位置。")
++            }
++        }
++    }
++
++    private fun closePlayer(error: Boolean = false) {
++        val old = speaker
++        speaker = null
++        runCatching { old?.release() }
++        if (error) audioRun?.note(Stage.ANDROID_LOCAL_PLAYBACK, Result.FAIL, Code.MEDIA_NOT_STARTED, Kind.LOCAL, Category.MEDIA)
++        audioRun?.finish(); audioRun = null
++        ready = false; playing = false
++        if (old != null || error) audio = if (error) "文件不可读或解码失败。" else "手机本地播放已停止。"
++    }
++
++    private val choose = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
++        if (uri == null || busy || HyperCarRepo.hasCurrentSession) return@registerForActivityResult
++        closePlayer()
++        audioRun = Reports.start(if (phone) Origin.BENCH_PHONE else Origin.HOST)
++        runCatching {
++            audio = "正在准备本机音频…"
++            val player = MediaPlayer()
++            speaker = player
++            player.setOnPreparedListener {
++                if (speaker === it) { ready = true; audio = "已就绪，点击播放。" }
++            }
++            player.setOnCompletionListener { if (speaker === it) closePlayer() }
++            player.setOnErrorListener { p, _, _ -> if (speaker === p) closePlayer(true); true }
++            player.setDataSource(this, uri)
++            player.prepareAsync()
++        }.onFailure { closePlayer(true) }
++    }
++
++    override fun onStop() {
++        client?.cancel()
++        closePlayer()
++        super.onStop()
++    }
++
++    override fun onCreate(savedInstanceState: Bundle?) {
++        super.onCreate(savedInstanceState)
++        val report = intent.getBooleanExtra("report", false)
++        setContent {
++            MaterialTheme {
++                Surface(Modifier.fillMaxSize()) {
++                    Column(Modifier.safeDrawingPadding().imePadding().verticalScroll(rememberScrollState()).padding(18.dp),
++                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
++                        TextButton(onClick = { finish() }) { Text("返回首页") }
++                        Text(if (report) "导出报告" else "离车网络测试", style = MaterialTheme.typography.headlineSmall)
++                        Text("连测匣 " + BuildConfig.VERSION_NAME + " · " + BuildConfig.LINKPROBE_COMMIT.take(12))
++                        if (report) reportForm() else benchForm()
++                        Text(status)
++                    }
++                }
++            }
++        }
++    }
++
++    @Composable private fun field(label: String, value: String, max: Int, secret: Boolean = false, update: (String) -> Unit) {
++        OutlinedTextField(value, { if (it.length <= max) update(it) }, Modifier.fillMaxWidth(),
++            enabled = !busy, singleLine = true, label = { Text(label) },
++            visualTransformation = if (secret) PasswordVisualTransformation() else VisualTransformation.None)
++    }
++
++    @Composable private fun benchForm() {
++        var v4 by remember { mutableStateOf("") }
++        var v6 by remember { mutableStateOf("") }
++        var code by remember { mutableStateOf("") }
++        var port by remember { mutableStateOf("") }
++        var approved by remember { mutableStateOf(false) }
++        Text("只填自有电脑上台架脚本显示的地址、端口和测试码。手机与电脑只接同一 Wi-Fi。IPv6 不填 % 后的电脑接口。每项仅连接一次，最长 3.5 秒。")
++        field("电脑 IPv4", v4, 15) { v4 = it; approved = false }
++        field("电脑 IPv6（链路本地或 ULA）", v6, 45) { v6 = it; approved = false }
++        field("台架端口", port, 5) { port = it; approved = false }
++        field("8 位测试码", code, 8, true) { code = it; approved = false }
++        Row { Checkbox(phone, { phone = it }, enabled = !busy); Text("我在真实手机上测试（未选则按 HOST 记录）") }
++        Row { Checkbox(approved, { approved = it }, enabled = !busy); Text("已确认当前唯一 Wi-Fi 和上述自有电脑，不是车机。") }
++        val valid = approved && port.toIntOrNull()?.let { it in 1024..65535 } == true && code.matches(Regex("[0-9]{8}"))
++        if (!valid) Text("请填端口 1024–65535、8 位测试码，并确认 Wi-Fi 与目标。")
++        for (family in Family.entries) {
++            val host = if (family == Family.V4) v4 else v6
++            val label = if (family == Family.V4) "IPv4" else "IPv6"
++            Button(onClick = {
++                if (!busy && !HyperCarRepo.hasCurrentSession) {
++                    busy = true
++                    closePlayer()
++                    status = "正在核对 $label 网络与回执…"
++                    client = BenchClient(this, family, phone) { detail ->
++                        runOnUiThread {
++                            results = results + (family to detail)
++                            busy = false; client = null; status = ""
++                        }
++                    }.also { it.start(host, port, code, approved) }
++                } else status = "请先断开车机会话。"
++            }, enabled = valid && !busy && host.isNotBlank()) { Text("$label 台架") }
++            if (host.isBlank()) Text("未填 $label 地址，可跳过。")
++            results[family]?.let { Text(it) }
++        }
++        if (busy) TextButton(onClick = { client?.cancel() }) { Text("取消测试") }
++        Text("本机单曲试听", style = MaterialTheme.typography.titleMedium)
++        Text(audio)
++        TextButton(onClick = {
++            runCatching { choose.launch(arrayOf("audio/*")) }.onFailure { audio = "此环境无法打开文件选择器。" }
++        }, enabled = !busy) { Text("选择本机音频") }
++        if (ready) Button(onClick = {
++            runCatching {
++                val p = checkNotNull(speaker)
++                if (playing) p.pause() else p.start()
++                playing = p.isPlaying
++                audio = if (playing) "本机正在播放" else "已暂停"
++                if (playing) audioRun?.note(Stage.ANDROID_LOCAL_PLAYBACK, Result.PASS, Code.OK, Kind.LOCAL, Category.MEDIA)
++            }.onFailure { closePlayer(true) }
++        }) { Text(if (playing) "暂停" else "播放") }
++        if (ready) TextButton(onClick = { closePlayer() }) { Text("停止") }
++        Text("返回首页后选择「导出报告」。台架结果不代表车机接入。")
++    }
++
++    @Composable private fun reportForm() {
++        val car = remember { Reports.lastCar() }
++        val questions = listOf("车机显示驻车卡片", "车机听到所选单曲", "车机显示实际导航提示", "已成功断开")
++        var answers by remember { mutableStateOf(car?.answers()?.takeIf { it.size == 4 } ?: List(4) { Result.NOT_RUN }) }
++        Text("仅保留本进程最近 8 次测试，退出或系统回收前请保存。报告不含网络地址、文件名、车辆标识、通知、凭据或原始日志。")
++        if (car != null && !HyperCarRepo.hasCurrentSession) {
++            Text("仅填写最后一次驻车会话的亲眼所见、亲耳所闻。未测试保留「未测」。")
++            questions.forEachIndexed { i, text ->
++                Text(text)
++                Row {
++                    for ((r, label) in listOf(Result.NOT_RUN to "未测", Result.PASS to "是", Result.FAIL to "否")) {
++                        TextButton(onClick = {
++                            answers = answers.toMutableList().also { it[i] = r }
++                            preview = null
++                        }) { Text(if (answers[i] == r) "✓ $label" else label) }
++                    }
++                }
++            }
++        } else if (car != null) Text("请在首页停止会话后再填写车端结果。")
++        Button(onClick = {
++            if (!HyperCarRepo.hasCurrentSession) car?.receiver(answers)
++            preview = Reports.export()
++            status = ""
++        }) { Text("预览脱敏报告") }
++        preview?.let { frozen ->
++            Text("summary.json 与 timeline.jsonl 使用下列相同事件。")
++            Text(frozen.timeline.ifEmpty { "尚无本轮记录。" }.take(4000), style = MaterialTheme.typography.bodySmall)
++            if (frozen.timeline.length > 4000) {
++                var expanded by remember(frozen) { mutableStateOf(false) }
++                TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起" else "展开完整记录") }
++                if (expanded) frozen.timeline.drop(4000).chunked(4000).forEach { Text(it, style = MaterialTheme.typography.bodySmall) }
++            }
++            if (frozen.timeline.isNotEmpty()) Button(onClick = {
++                pending = frozen
++                runCatching { save.launch("LinkProbe-Android-028.zip") }.onFailure { pending = null; status = "无法打开保存位置。" }
++            }) { Text("确认并保存 ZIP") }
++        }
++    }
++}
+diff --git a/app/src/main/java/io/github/hypercar/gate/ProbeLog.kt b/app/src/main/java/io/github/hypercar/gate/ProbeLog.kt
+new file mode 100644
+index 0000000..532a08d
+--- /dev/null
++++ b/app/src/main/java/io/github/hypercar/gate/ProbeLog.kt
+@@ -0,0 +1,221 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// LinkProbe 2026-12-16. The app's existing raw logs NEVER enter this ledger.
++package io.github.hypercar.gate
++
++import android.os.SystemClock
++import io.github.hypercar.BuildConfig
++import java.io.OutputStream
++import java.util.UUID
++import java.util.zip.ZipEntry
++import java.util.zip.ZipOutputStream
++import org.json.JSONArray
++import org.json.JSONObject
++
++internal enum class Stage {
++    BENCH_INPUT_V4, BENCH_INPUT_V6, BENCH_SOURCE_V4, BENCH_SOURCE_V6, BENCH_ROUTE_V4, BENCH_ROUTE_V6,
++    BENCH_BIND_V4, BENCH_BIND_V6, BENCH_TCP_V4, BENCH_TCP_V6, BENCH_ACK_V4, BENCH_ACK_V6,
++    BENCH_END_V4, BENCH_END_V6, REQUESTED, TARGET, ADB_ENTRY, SHIZUKU_BINDER, BT_PERMISSION,
++    BLUETOOTH_LISTENING, BT_INBOUND_ADMITTED, IAP2_STARTED, IAP2_PARAMETERS, NETWORK_REQUEST, AVAILABLE,
++    LINK_PROPERTIES, BIND, ROUTE_GATE, CAR_V4_SOURCE, CAR_V6_SOURCE, CAR_V6_ROUTE, TCP_RESULT, LOSS,
++    CTRL_REGISTERED, CTRL_TCP_ACCEPTED, CTRL_INVITED, RECORD, CONTROL_READY, AUTHORIZED_SESSION,
++    ANDROID_LOCAL_DRAW, FRAME_ENCODED, FRAME_WRITTEN, AUDIO_SIGNAL_PACKET, PCM_SUBMITTED, NAV_CUE,
++    ANDROID_LOCAL_PLAYBACK, ENCODER_STARTED, DISPLAY_UNAVAILABLE, AUDIO_UNAVAILABLE, TARGET_UNVERIFIED,
++    WAITING_EXPLICIT_ENDPOINT, STOP, RECEIVER_DISPLAY_CONFIRMED, RECEIVER_AUDIO_CONFIRMED,
++    NAV_CUE_CONFIRMED, DISCONNECT_CONFIRMED
++}
++internal enum class Code {
++    OK, UNKNOWN, NOT_RUN, PERMISSION_DENIED, API_UNSUPPORTED, WIFI_NOT_VISIBLE, MULTIPLE_WIFI, SOURCE_MISSING,
++    ROUTE_MISSING, ROUTE_UNKNOWN, SCOPE_MISMATCH, NETWORK_CHANGED, TCP_ENETUNREACH, TCP_TIMEOUT, TCP_REFUSED,
++    TCP_ERROR, BIND_FAILED, BENCH_ACK_MISMATCH, NO_PEER_DISCOVERY, NO_AUTHORIZED_PROVIDER, NO_INVITE_OBSERVED,
++    MEDIA_NOT_STARTED, USER_CANCELLED, INVALID_PEER, INVALID_INPUT, READY_CANDIDATE, REQUESTED, NO_SUPPORTED_ADB_ROUTE,
++    NOT_READY, NO_TARGET, USER_CONFIRMED, USER_REJECTED, STOPPED, FAILED, WAITING
++}
++internal enum class Result { PASS, FAIL, WAIT, UNKNOWN, UNSUPPORTED, NOT_RUN }
++internal enum class Kind { PUBLIC_API, REMOTE_ACK, SOCKET, AUTHORIZED_SESSION, RECEIVER_PROTOCOL, USER_CONFIRMED, LOCAL }
++internal enum class Category { NETWORK, V4, V6, PERMISSION, SESSION, MEDIA, RECEIVER }
++internal enum class Origin { BENCH_PHONE, CAR_PHONE, HOST, RECEIVER_USER }
++
++internal data class Stamp(val id: String, val alias: String, val generation: Long)
++private fun alias() = UUID.randomUUID().toString().replace("-", "").take(16)
++internal data class Entry(val stamp: Stamp, val source: Origin, val elapsed: Long, val stage: Stage,
++    val result: Result, val code: Code, val kind: Kind, val category: Category) {
++    fun json() = JSONObject().apply {
++        put("schema", 3); put("build", BuildConfig.VERSION_NAME); put("commit", BuildConfig.LINKPROBE_COMMIT)
++        put("platform", "ANDROID"); put("source", source.name); put("runId", stamp.id)
++        put("leaseAlias", stamp.alias); put("generation", stamp.generation); put("elapsedMs", elapsed)
++        put("stage", stage.name); put("result", result.name); put("code", code.name)
++        put("detailCategory", category.name); put("evidenceKind", kind.name)
++    }
++}
++
++internal class Export(entries: List<Entry>) {
++    private val values = entries.map { it.json() }
++    val summary = JSONObject().put("schema", 3).put("events", JSONArray(values)).toString()
++    val timeline = values.joinToString("\n", postfix = if (values.isEmpty()) "" else "\n")
++    fun save(output: OutputStream) = ZipOutputStream(output).use { zip ->
++        fun insert(name: String, text: String) {
++            zip.putNextEntry(ZipEntry(name)); zip.write(text.toByteArray()); zip.closeEntry()
++        }
++        insert("summary.json", summary); insert("timeline.jsonl", timeline)
++    }
++}
++
++internal class Run(val origin: Origin, private val clock: () -> Long = { SystemClock.elapsedRealtime() }) {
++    private val began = clock()
++    private val entries = ArrayDeque<Entry>()
++    private val seen = mutableMapOf<Stage, Triple<Result,Code,Kind>>()
++    private var stamp = Stamp(alias(), alias(), 1)
++    private var finished = false
++    private var owner: Stamp? = null
++    private var user = emptyList<Entry>()
++    @Synchronized fun stamp() = stamp
++    @Synchronized fun rotate() {
++        if (finished) return
++        stamp = Stamp(stamp.id, alias(), stamp.generation + 1)
++        seen.clear()
++    }
++    @Synchronized fun note(stage: Stage, result: Result, code: Code = Code.OK, kind: Kind = Kind.PUBLIC_API,
++        category: Category = Category.NETWORK, expected: Stamp = stamp) {
++        if (finished || expected != stamp) return
++        val key = Triple(result, code, kind)
++        if (seen.put(stage, key) == key) return
++        if (entries.size >= 112) entries.removeFirst()
++        entries.addLast(Entry(stamp, origin, (clock()-began).coerceAtLeast(0), stage, result, code, kind, category))
++        if (stage == Stage.AUTHORIZED_SESSION && result == Result.PASS && kind == Kind.AUTHORIZED_SESSION)
++            owner = stamp
++    }
++    @Synchronized fun finish() { finished = true }
++    @Synchronized fun events() = entries.toList() + user
++    @Synchronized fun answers(): List<Result> = user.map { it.result }
++    @Synchronized fun receiver(results: List<Result>) {
++        // No receiver data inferred from a local observation; use the same lease as the verified owner.
++        if (origin != Origin.CAR_PHONE || results.size != questions.size || !finished) return
++        user = questions.zip(results).map { (stage,result) ->
++            val code = when (result) {
++                Result.PASS -> Code.USER_CONFIRMED
++                Result.FAIL -> Code.USER_REJECTED
++                else -> Code.NOT_RUN
++            }
++            Entry(owner ?: stamp, Origin.RECEIVER_USER, (clock()-began).coerceAtLeast(0), stage,
++                if (code == Code.NOT_RUN) Result.NOT_RUN else result, code, Kind.USER_CONFIRMED, Category.RECEIVER)
++        }
++    }
++    companion object {
++        val questions = listOf(Stage.RECEIVER_DISPLAY_CONFIRMED, Stage.RECEIVER_AUDIO_CONFIRMED,
++            Stage.NAV_CUE_CONFIRMED, Stage.DISCONNECT_CONFIRMED)
++    }
++}
++
++internal object Reports {
++    private val runs = ArrayDeque<Run>()
++    @Synchronized fun start(origin: Origin) = Run(origin).also {
++        if (runs.size >= 8) runs.removeFirst()
++        runs.addLast(it)
++    }
++    @Synchronized fun lastCar() = runs.lastOrNull { it.origin == Origin.CAR_PHONE }
++    @Synchronized fun export() = Export(runs.flatMap { it.events() })
++}
++
++/** Only the attempt owner can deliver events. Every request/network change gets a new stamp. */
++internal object CarLog {
++    private var attempt = 0L
++    private var network: Long? = null
++    private var run: Run? = null
++    private var phone = false
++    private var invited = false
++    private var sawPeer = false
++    private var authorized = false
++    private var noAdb = false
++    @Synchronized fun confirmPhone(noRoute: Boolean) { phone = true; noAdb = noRoute }
++    @Synchronized fun rejected(denied: Boolean) {
++        if (phone) Reports.start(Origin.CAR_PHONE).apply {
++            if (denied) note(Stage.BT_PERMISSION, Result.FAIL, Code.PERMISSION_DENIED, Kind.PUBLIC_API, Category.PERMISSION)
++            else note(Stage.TARGET, Result.FAIL, Code.NO_TARGET, Kind.PUBLIC_API, Category.SESSION)
++            finish()
++        }
++        phone = false; noAdb = false
++    }
++    @Synchronized fun start(id: Long) {
++        run?.finish()
++        run = Reports.start(if (phone) Origin.CAR_PHONE else Origin.HOST)
++        if (phone && noAdb) run?.note(Stage.ADB_ENTRY, Result.UNSUPPORTED, Code.NO_SUPPORTED_ADB_ROUTE,
++            Kind.USER_CONFIRMED, Category.PERMISSION)
++        phone = false; noAdb = false
++        attempt = id; network = null; invited = false; sawPeer = false; authorized = false
++        run?.note(Stage.REQUESTED, Result.WAIT, Code.REQUESTED, Kind.LOCAL, Category.SESSION)
++    }
++    @Synchronized fun request(id: Long): Stamp? {
++        if (id != attempt) return null
++        val r = run ?: return null
++        r.rotate(); network = null
++        r.note(Stage.NETWORK_REQUEST, Result.WAIT, Code.REQUESTED)
++        return r.stamp()
++    }
++    @Synchronized fun available(id: Long, token: Stamp?, handle: Long) {
++        if (id != attempt || token == null || token != run?.stamp()) return
++        if (network != null && network != handle) run?.rotate()
++        network = handle
++        run?.note(Stage.AVAILABLE, Result.PASS)
++    }
++    @Synchronized fun bound(id: Long, handle: Long, ok: Boolean, code: Code = Code.BIND_FAILED) {
++        if (id != attempt) return
++        if (network != null && network != handle) run?.rotate()
++        network = handle
++        run?.note(Stage.BIND, if (ok) Result.PASS else Result.FAIL, if (ok) Code.OK else code)
++    }
++    @Synchronized fun claim(id: Long, handle: Long): Stamp? {
++        if (id != attempt || run == null) return null
++        if (network != null && network != handle) run?.rotate()
++        network = handle
++        return run?.stamp()
++    }
++    @Synchronized fun token(id: Long, handle: Long) = run?.stamp()?.takeIf { attempt == id && network == handle }
++    @Synchronized fun network(token: Stamp?, stage: Stage, result: Result, code: Code, category: Category = Category.NETWORK,
++        kind: Kind = Kind.PUBLIC_API) {
++        if (token == null || run?.stamp() != token) return
++        run?.note(stage, result, code, kind, category, token)
++    }
++    @Synchronized fun lost(token: Stamp?) {
++        if (token == null || run?.stamp() != token) return
++        run?.note(Stage.LOSS, Result.FAIL, Code.NETWORK_CHANGED)
++        run?.rotate()
++        network = null
++    }
++    @Synchronized fun mark(id: Long, name: String) {
++        if (attempt != id || run == null) return
++        val stage = when (name) {
++            "CANVAS_DRAWN" -> Stage.ANDROID_LOCAL_DRAW
++            "VIDEO_WRITTEN" -> Stage.FRAME_WRITTEN
++            else -> Stage.entries.firstOrNull { it.name == name } ?: return
++        }
++        if (stage == Stage.REQUESTED) return
++        if (stage == Stage.CTRL_INVITED) invited = true
++        if (stage == Stage.IAP2_PARAMETERS || stage == Stage.BT_INBOUND_ADMITTED) sawPeer = true
++        val failure = stage == Stage.DISPLAY_UNAVAILABLE || stage == Stage.AUDIO_UNAVAILABLE || stage == Stage.TARGET_UNVERIFIED
++        val waiting = stage == Stage.WAITING_EXPLICIT_ENDPOINT
++        val media = stage.ordinal in Stage.ANDROID_LOCAL_DRAW.ordinal..Stage.WAITING_EXPLICIT_ENDPOINT.ordinal
++        run?.note(stage, when { failure -> Result.FAIL; waiting -> Result.WAIT; else -> Result.PASS },
++            when { failure -> Code.MEDIA_NOT_STARTED; waiting -> Code.WAITING; else -> Code.OK },
++            if (media) Kind.LOCAL else Kind.RECEIVER_PROTOCOL, if (media) Category.MEDIA else Category.SESSION)
++    }
++    @Synchronized fun permissions(id: Long, bt: Boolean, binder: Boolean) {
++        if (attempt != id) return
++        run?.note(Stage.BT_PERMISSION, if (bt) Result.PASS else Result.FAIL, if (bt) Code.OK else Code.PERMISSION_DENIED,
++            Kind.PUBLIC_API, Category.PERMISSION)
++        run?.note(Stage.SHIZUKU_BINDER, if (binder) Result.PASS else Result.UNKNOWN, if (binder) Code.OK else Code.NOT_READY,
++            Kind.PUBLIC_API, Category.PERMISSION)
++    }
++    @Synchronized fun owner(token: Stamp?) {
++        if (token == null || token != run?.stamp()) return
++        authorized = true
++        run?.note(Stage.AUTHORIZED_SESSION, Result.PASS, Code.OK, Kind.AUTHORIZED_SESSION, Category.SESSION)
++    }
++    @Synchronized fun finish(id: Long, stopped: Boolean) {
++        if (attempt != id) return
++        if (!authorized && !invited) run?.note(Stage.CTRL_INVITED, if (stopped) Result.UNKNOWN else Result.FAIL,
++            if (sawPeer) Code.NO_INVITE_OBSERVED else Code.NO_PEER_DISCOVERY, Kind.LOCAL, Category.SESSION)
++        run?.note(Stage.STOP, if (stopped) Result.PASS else Result.FAIL, if (stopped) Code.STOPPED else Code.FAILED,
++            Kind.LOCAL, Category.SESSION)
++        run?.finish(); run = null; network = null; attempt = 0
++    }
++}
+diff --git a/app/src/main/java/io/github/hypercar/net/SessionSocketLease.kt b/app/src/main/java/io/github/hypercar/net/SessionSocketLease.kt
+index 1aa0f06..6cf2b1a 100644
+--- a/app/src/main/java/io/github/hypercar/net/SessionSocketLease.kt
++++ b/app/src/main/java/io/github/hypercar/net/SessionSocketLease.kt
+@@ -75,7 +75,22 @@ internal class SessionSocketLease<N>(val network: N, rfcommRegistration: Long? =
+         }
+     }
+ 
+-    fun invalidate() = synchronized(lock) { active = false; signalNetworkChange() }
++    private val pending = mutableSetOf<Closeable>()
++    private var iface: String? = null
++    fun acceptInterface(name: String?): Boolean = synchronized(lock) {
++        if (!active) return false
++        if (iface == null && !name.isNullOrBlank()) iface = name
++        iface == null || name == iface
++    }
++    fun invalidate() {
++        val close = synchronized(lock) {
++            if (!active) return
++            active = false
++            signalNetworkChange()
++            pending.toList().also { pending.clear() }
++        }
++        close.forEach { runCatching { it.close() } }
++    }
+ 
+     private fun checkActive() {
+         if (!isActive) throw IOException("session socket lease closed")
+@@ -90,7 +105,9 @@ internal class SessionSocketLease<N>(val network: N, rfcommRegistration: Long? =
+     ): R {
+         checkActive()
+         val socket = create()
++        var tracked = false
+         try {
++            synchronized(lock) { checkActive(); pending.add(socket); tracked = true }
+             bind(network, socket)
+             checkActive()
+             connect(socket)
+@@ -100,7 +117,7 @@ internal class SessionSocketLease<N>(val network: N, rfcommRegistration: Long? =
+                 handoff(socket)
+             }
+         } finally {
+-            runCatching { socket.close() }
++            if (!tracked || synchronized(lock) { pending.remove(socket) }) runCatching { socket.close() }
+         }
+     }
+ }
+diff --git a/app/src/main/java/io/github/hypercar/net/WifiJoiner.kt b/app/src/main/java/io/github/hypercar/net/WifiJoiner.kt
+index c166d0b..689770a 100644
+--- a/app/src/main/java/io/github/hypercar/net/WifiJoiner.kt
++++ b/app/src/main/java/io/github/hypercar/net/WifiJoiner.kt
+@@ -1,5 +1,12 @@
+ package io.github.hypercar.net
+ 
++import io.github.hypercar.gate.AndroidRoute
++import io.github.hypercar.gate.CarLog
++import io.github.hypercar.gate.Code
++import io.github.hypercar.gate.Result as Verdict
++import io.github.hypercar.gate.Stage as ProbeStage
++import io.github.hypercar.gate.Stamp
++
+ import android.content.Context
+ import android.net.ConnectivityManager
+ import android.net.LinkProperties
+@@ -367,12 +374,14 @@ class WifiJoiner(
+         if (keepTrace) keepRetryTrace(trace)
+         val submitting = java.util.concurrent.atomic.AtomicBoolean(false)
+         val waiting = java.util.concurrent.atomic.AtomicBoolean(true)
++        val stamp = AtomicReference<Stamp?>()
+         val cb = object : SpecifierCallback(trace, CarWifiApMemory.normalize(target.bssid), captureAp) {
+             private var sawCapabilities = false
+             private var sawProperties = false
+             override fun onAvailable(network: Network) {
+                 synchronized(bindLock) {
+                     if (!association.available(this, network)) return
++                    CarLog.available(initialAttempt, stamp.get(), network.networkHandle)
+                     delivered.set(true)
+                     result.set(network)
+                     trace.available(network, specifierMatched = true)
+@@ -382,6 +391,7 @@ class WifiJoiner(
+ 
+             override fun onUnavailable() {
+                 if (!association.unavailable(this)) return
++                CarLog.network(stamp.get(), ProbeStage.AVAILABLE, Verdict.FAIL, Code.WIFI_NOT_VISIBLE)
+                 unavailable.set(true)
+                 trace.log("callback=unavailable handle_present=${result.get() != null}")
+                 latch.countDown()
+@@ -426,7 +436,9 @@ class WifiJoiner(
+             }
+ 
+             override fun onLinkPropertiesChanged(network: Network, props: LinkProperties) {
+-                if (association.owner() !== this || (sawProperties && !waiting.get())) return
++                if (association.owner() !== this || !association.owns(network)) return
++                AndroidRoute.observe(connectivityManager, network, initialAttempt, stamp.get(), props)
++                if (sawProperties && !waiting.get()) return
+                 sawProperties = true
+                 trace.log("callback=link_properties handle=${network.networkHandle} " +
+                     "v4_count=${props.linkAddresses.count { it.address is java.net.Inet4Address }} " +
+@@ -447,7 +459,14 @@ class WifiJoiner(
+                         trace.log("request_submit_start")
+                         val androidWait = (budget.deadlineMillis - SystemClock.uptimeMillis()).coerceIn(1, timeoutMs)
+                         submitting.set(true)
+-                        connectivityManager.requestNetwork(request, cb, androidWait.toInt())
++                        stamp.set(CarLog.request(initialAttempt))
++                        try {
++                            connectivityManager.requestNetwork(request, cb, androidWait.toInt())
++                        } catch (e: RuntimeException) {
++                            CarLog.network(stamp.get(), ProbeStage.NETWORK_REQUEST, Verdict.FAIL,
++                                if (e is SecurityException) Code.PERMISSION_DENIED else Code.API_UNSUPPORTED)
++                            throw e
++                        }
+                         lastFailureReason = null
+                         trace.submitted()
+                         if (budget.repeatedFullScan) trace.log("full_scan_retry=1 reason=ap_not_found remaining_ms=$androidWait")
+@@ -754,15 +773,19 @@ class WifiJoiner(
+         }
+         val ok = try {
+             if (boundNetwork.get() == network && connectivityManager.boundNetworkForProcess == network) {
++                CarLog.bound(attempt, network.networkHandle, true)
+                 diagnose("$prefix phase=bind result=already_bound")
+                 return true
+             }
+             connectivityManager.bindProcessToNetwork(network)
+         } catch (error: RuntimeException) {
++            CarLog.bound(attempt, network.networkHandle, false,
++                if (error is SecurityException) Code.PERMISSION_DENIED else Code.BIND_FAILED)
+             diagnose("$prefix phase=bind result=android_exception exception=${error.javaClass.simpleName}")
+             onFailure(CarWifiFailure.BIND_EXCEPTION)
+             return false
+         }
++        CarLog.bound(attempt, network.networkHandle, ok)
+         if (ok) boundNetwork.set(network)
+         diagnose("$prefix phase=bind result=${if (ok) "ok" else "android_refused"}")
+         if (!ok) onFailure(CarWifiFailure.BIND_REFUSED)
+diff --git a/app/src/main/java/io/github/hypercar/session/ConnectionDiagnostics.kt b/app/src/main/java/io/github/hypercar/session/ConnectionDiagnostics.kt
+index a90bec4..f81b1a5 100644
+--- a/app/src/main/java/io/github/hypercar/session/ConnectionDiagnostics.kt
++++ b/app/src/main/java/io/github/hypercar/session/ConnectionDiagnostics.kt
+@@ -388,6 +388,7 @@ class ConnectionDiagnostics(private val clockMillis: () -> Long) {
+     @Synchronized fun mark(id: Long, stage: Stage, detail: String = "") {
+         val a = history.lastOrNull()?.takeIf { it.id == id && it.ended == null } ?: return
+         val elapsed = (clockMillis() - a.started).coerceAtLeast(0)
++        io.github.hypercar.gate.CarLog.mark(id, stage.name)
+         a.reached.putIfAbsent(stage, elapsed)
+         if (stage in ctrlStages) a.ctrlReached.putIfAbsent(stage, elapsed)
+         if (stage == Stage.RECORD) a.outcome = "ACTIVATING"
+diff --git a/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt b/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt
+index 8585c94..4a5129a 100644
+--- a/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt
++++ b/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt
+@@ -1,6 +1,16 @@
+ @file:Suppress("DEPRECATION")   // allNetworks/WifiInfo/getDefaultAdapter 等平台 API 已废弃但无替代
+ package io.github.hypercar.session
+ 
++import io.github.hypercar.gate.AndroidRoute
++import io.github.hypercar.gate.CarLog
++import io.github.hypercar.gate.Category
++import io.github.hypercar.gate.Code
++import io.github.hypercar.gate.Kind
++import io.github.hypercar.gate.Result as Verdict
++import io.github.hypercar.gate.Stage as ProbeStage
++import io.github.hypercar.gate.Stamp
++import io.github.hypercar.gate.failure
++
+ import io.github.hypercar.iap2.MfiCertificateExports
+ import android.Manifest
+ import android.bluetooth.BluetoothAdapter
+@@ -134,6 +144,7 @@ object HyperCarRepo {
+     private val carWithEntries = CarWithEntryGate { RustCoreBridge.nativeStopCarWith(it) }
+ 
+     private fun finishDiagnostic(outcome: String, reason: String) {
++        CarLog.finish(connectionAttemptId, outcome == "STOPPED")
+         connectionDiagnostics.finish(connectionAttemptId, outcome, reason, endedUptime = SystemClock.uptimeMillis())
+         mediaSummaryWrites.trySend(Unit)
+         connectionDiagnostics.report().lastOrNull()?.let { log(it) }
+@@ -362,7 +373,14 @@ object HyperCarRepo {
+                         }
+                     }
+ 
++                    // Evidence never crosses engine generations. Rust emits no identity or credential.
++                    @Volatile private var receiverProof: Stamp? = null
+                     override fun onState(state: String, detail: String) {
++                        if (state == "linkprobe_receiver_proof") {
++                            if (bluetoothReceiverCurrent() && sockets.isActive && boundNetwork == sockets.network)
++                                receiverProof = CarLog.token(attempt, sockets.network.networkHandle)
++                            return
++                        }
+                         if (toyotaDiagnostics && sessionSockets === sockets && connectionAttemptId == attempt &&
+                             state in setOf("connected", "failed", "ended", "error")) {
+                             mediaLog.offer("TOYOTA-SESSION: attempt=$attempt engine=$callbackOwner " +
+@@ -378,7 +396,7 @@ object HyperCarRepo {
+                                 }
+                             }
+                         }
+-                        rustListener.onEngineState(state, detail, callbackOwner, engineLosses, sockets, displayPeer)
++                        rustListener.onEngineState(state, detail, callbackOwner, engineLosses, sockets, displayPeer, receiverProof)
+                     }
+ 
+                     override fun onIap2Ingress(id: Long, ticket: Long, bytes: ByteArray, writtenSynAck: Long,
+@@ -1520,8 +1538,13 @@ object HyperCarRepo {
+         val profile = checkNotNull(selection.profile)
+         if (SettingsStore.carSource == ParkedPolicy.SOURCE) {
+             if (!manual) return
+-            if (SettingsStore.targetCarMac.isNullOrBlank()) {
+-                push(link = LinkState.Failed(context.getString(io.github.hypercar.R.string.lp_target)))
++            val selected = SettingsStore.targetCarMac
++            val denied = context.checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT) !=
++                android.content.pm.PackageManager.PERMISSION_GRANTED
++            if (denied || selected.isNullOrBlank() || bondedDeviceOf(selected) == null) {
++                CarLog.rejected(denied)
++                push(link = LinkState.Failed(if (denied) "请先允许附近设备权限。" else
++                    context.getString(io.github.hypercar.R.string.lp_target)))
+                 return
+             }
+         }
+@@ -1583,6 +1606,7 @@ object HyperCarRepo {
+             "${profile.id} remote=${selection.remote} " +
+                 "activation=${profile.requireAirplayActivation} outbound=${profile.allowOutboundIap2} " +
+                 "profileGuard=${profile.dropProfilesBeforeIap2}", SystemClock.uptimeMillis(), aclWake))
++        if (sessionCarSource == ParkedPolicy.SOURCE) CarLog.start(connectionAttemptId)
+         ParkedCaster.report.start(connectionAttemptId, profile.id)
+         ParkedCaster.guidance.clear()
+         t113Reconnect.begin(profile.id, manual, connectionAttemptId, SystemClock.elapsedRealtime())
+@@ -3054,7 +3078,11 @@ object HyperCarRepo {
+             private var lastCapabilities: String? = null
+             private var lastLink: String? = null
+             override fun onAvailable(network: Network) {
+-                if (network == expected && sessionNetworkMonitor === this) reusedTrace?.available(network)
++                if (network == expected && sessionNetworkMonitor === this) {
++                    reusedTrace?.available(network)
++                    val token = CarLog.token(losses.attempt, network.networkHandle)
++                    CarLog.available(losses.attempt, token, network.networkHandle)
++                }
+             }
+             override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                 if (network != expected || sessionNetworkMonitor !== this) return
+@@ -3099,8 +3127,16 @@ object HyperCarRepo {
+             }
+             override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) {
+                 if (network != expected || sessionNetworkMonitor !== this) return
+-                if (boundNetwork == network && wifiLosses === losses)
+-                    sessionSockets?.takeIf { it.network == network }?.signalNetworkChange()
++                if (boundNetwork == network && wifiLosses === losses) {
++                    val token = CarLog.token(losses.attempt, network.networkHandle)
++                    AndroidRoute.observe(cm, network, losses.attempt, token, properties)
++                    sessionSockets?.takeIf { it.network == network }?.let {
++                        if (sessionCarSource == ParkedPolicy.SOURCE && !it.acceptInterface(properties.interfaceName)) {
++                            CarLog.lost(token)
++                            it.invalidate()
++                        } else it.signalNetworkChange()
++                    }
++                }
+                 ctrlAdvertiser?.let { advertiser ->
+                     synchronized(advertiser) {
+                         if (sessionNetworkMonitor === this && boundNetwork == network && ctrlAdvertiser === advertiser)
+@@ -3641,6 +3677,7 @@ object HyperCarRepo {
+         val findings = ConnectionPreflight.findings(dependencies)
+         val preflight = "bluetooth=${dependencies.bluetoothEnabled} permission=$bluetoothPermission " +
+             "wifi=${dependencies.wifiEnabled} shizuku=${dependencies.shizukuReady}"
++        CarLog.permissions(diagnosticId, bluetoothPermission, dependencies.shizukuReady)
+         connectionDiagnostics.mark(diagnosticId, ConnectionDiagnostics.Stage.DEPENDENCIES_CHECKED, preflight)
+         log("PREFLIGHT: $preflight；${findings.joinToString("；").ifBlank { "依赖检查通过" }}")
+         var discoveryJob: Job? = null
+@@ -4322,6 +4359,16 @@ object HyperCarRepo {
+                         ?: SessionSocketLease(network)
+                     sessionSockets?.invalidate()
+                     sessionSockets = sockets
++                    if (sessionCarSource == ParkedPolicy.SOURCE) {
++                        val manager = context.getSystemService(ConnectivityManager::class.java)
++                        if (manager != null) {
++                            val bound = runCatching { manager.boundNetworkForProcess == network }.getOrDefault(false)
++                            if (bound) CarLog.bound(diagnosticId, network.networkHandle, true)
++                            val token = CarLog.claim(diagnosticId, network.networkHandle)
++                            AndroidRoute.observe(manager, network, diagnosticId, token)
++                            sockets.acceptInterface(runCatching { manager.getLinkProperties(network)?.interfaceName }.getOrNull())
++                        }
++                    }
+                     if (candidate.discoveryNetwork == null) watchSessionNetwork(context, network, endpoint.hotspotIdentity())
+                     log("NET: 本轮 socket 固定使用网络 #$network；${describeNetwork(context, network)}")
+                     // **不再预探测端口**：老代码在这里对 7000/7001/7100/5000/62078 各 connect 一次再 close
+@@ -4984,6 +5031,11 @@ object HyperCarRepo {
+     }
+ 
+     private fun recordWifiLoss(losses: WifiLossSnapshots<Network>, network: Network) {
++        if (wifiLosses === losses) {
++            CarLog.lost(CarLog.token(losses.attempt, network.networkHandle))
++            if (sessionCarSource == ParkedPolicy.SOURCE && boundNetwork == network)
++                sessionSockets?.takeIf { it.network == network }?.invalidate()
++        }
+         val advertiser = ctrlAdvertiser?.takeIf { it.attemptId == losses.attempt }
+         if (advertiser != null) advertiser.revokeNetworkProof(network) { losses.observeNetworkLoss(network) }
+         else losses.observeNetworkLoss(network)
+@@ -6877,10 +6929,12 @@ object HyperCarRepo {
+         var tries = 0
+         val requireScopedRoute = ParkedPolicy.guarded(android.os.Build.VERSION.SDK_INT, profile, initial.map { it.host })
+         val route = if (requireScopedRoute) BoundControlRoute(context, sockets.network) else null
++        val probe = CarLog.token(attempt, sockets.network.networkHandle)
+         val lastRouteState = mutableMapOf<AirplayTarget, ControlRouteReadiness.Status>()
+         val dialDeadline = SystemClock.elapsedRealtime() + AIRPLAY_CONNECT_WINDOW_MILLIS
+         fun scopedAddress(target: AirplayTarget): InetSocketAddress? {
+             val check = route?.read(target.host, target.port) ?: return null
++            AndroidRoute.gate(probe, EndpointScope.isLinkLocal(target.host), check.state)
+             ParkedCaster.report.route(attempt, EndpointScope.isLinkLocal(target.host), check.state)
+             if (lastRouteState.put(target, check.state) != check.state)
+                 log("SCOPED-CONTROL-ROUTE: state=${check.state} family=${if (EndpointScope.isLinkLocal(target.host)) "V6_LL" else "V4"}")
+@@ -6902,7 +6956,7 @@ object HyperCarRepo {
+                 val budget = if (route == null) ordinaryTimeout else
+                     (dialDeadline - SystemClock.elapsedRealtime()).coerceAtMost(ordinaryTimeout.toLong()).toInt()
+                 if (budget <= 0) throw ScopedControlRoutePending()
+-                openControlFd(context, sockets, target.host, target.port, budget,
++                openControlFd(context, sockets, target.host, target.port, budget, probe,
+                     scopedTarget = if (route == null) null else {
+                         { scopedAddress(target) ?: throw ScopedControlRoutePending() }
+                     }) {
+@@ -6997,6 +7051,7 @@ object HyperCarRepo {
+         host: String,
+         port: Int,
+         timeoutMillis: Int = CONTROL_CONNECT_TIMEOUT_MILLIS.toInt(),
++        probe: Stamp? = null,
+         scopedTarget: (() -> InetSocketAddress)? = null,
+         beforeConnect: () -> Unit = {},
+     ): Int? {
+@@ -7005,7 +7060,8 @@ object HyperCarRepo {
+             return withContext(Dispatchers.IO) {
+                 val startedAt = SystemClock.elapsedRealtime()
+                 try {
+-                    val fd = openTcpFd(sockets, host, port, timeoutMillis, scopedTarget = scopedTarget, beforeConnect = beforeConnect)
++                    val fd = openTcpFd(sockets, host, port, timeoutMillis, scopedTarget = scopedTarget,
++                        beforeConnect = beforeConnect, probe = probe)
+                     acquiredFd = fd
+                     log("NET +${stageMs()}ms ✓ $host:$port 已连通（固定网络 #${sockets.network}，耗时 ${SystemClock.elapsedRealtime()-startedAt}ms，fd=$fd）")
+                     fd
+@@ -7135,17 +7191,35 @@ object HyperCarRepo {
+ 
+     private fun openTcpFd(sockets: SessionSocketLease<Network>, host: String, port: Int, timeout: Int,
+         scopedTarget: (() -> InetSocketAddress)? = null,
+-        beforeConnect: () -> Unit = {}): Int {
++        beforeConnect: () -> Unit = {}, probe: Stamp? = null): Int {
+         scopedTarget?.invoke() // Do not create a socket for a route already known to be unavailable.
+         return sockets.open(
+             create = { Socket() },
+-            bind = { network, socket -> network.bindSocket(socket) },
++            bind = { network, socket ->
++                try {
++                    network.bindSocket(socket)
++                    CarLog.network(probe, ProbeStage.BIND, Verdict.PASS, Code.OK, kind = Kind.SOCKET)
++                } catch (e: Exception) {
++                    CarLog.network(probe, ProbeStage.BIND, Verdict.FAIL,
++                        if (e is SecurityException) Code.PERMISSION_DENIED else Code.BIND_FAILED, kind = Kind.SOCKET)
++                    throw e
++                }
++            },
+             connect = {
+                 it.tcpNoDelay = true
+                 val resolved = if (scopedTarget == null) resolveEndpoint(host, port, sockets.network) else null
+                 beforeConnect()
+                 val target = resolved ?: checkNotNull(scopedTarget).invoke()
+-                it.connect(target, timeout.coerceAtLeast(if (scopedTarget == null) 1_000 else 1))
++                val category = if (target.address is java.net.Inet6Address) Category.V6 else Category.V4
++                try {
++                    it.connect(target, timeout.coerceAtLeast(if (scopedTarget == null) 1_000 else 1))
++                    if (sockets.isActive)
++                        CarLog.network(probe, ProbeStage.TCP_RESULT, Verdict.PASS, Code.OK, category, Kind.SOCKET)
++                } catch (e: Exception) {
++                    if (sockets.isActive)
++                        CarLog.network(probe, ProbeStage.TCP_RESULT, Verdict.FAIL, failure(e), category, Kind.SOCKET)
++                    throw e
++                }
+             },
+             handoff = { socket ->
+                 val fd = ParcelFileDescriptor.fromSocket(socket).detachFd()
+@@ -7292,7 +7366,7 @@ object HyperCarRepo {
+         }
+ 
+         fun onEngineState(state: String, detail: String, callbackOwner: Long, losses: WifiLossSnapshots<Network>,
+-                          sockets: SessionSocketLease<Network>?, assessmentPeer: String? = null) {
++                          sockets: SessionSocketLease<Network>?, assessmentPeer: String? = null, receiverProof: Stamp? = null) {
+             if (state == "call_audio_stopping") {
+                 val token = detail.substringBefore(' ').toLongOrNull() ?: return
+                 val offer = detail.substringAfter(" offer=", "").toLongOrNull() ?: return
+@@ -7489,6 +7563,16 @@ object HyperCarRepo {
+                                 sessionCarSource == ParkedPolicy.SOURCE &&
+                                 ParkedPolicy.matches(SettingsStore.targetCarMac, sessionReceiverMac, iap2?.activePeerAddress)
+                             if (!current()) return@launch
++                            val verified = sockets != null && sockets === sessionSockets && sockets.isActive &&
++                                boundNetwork == sockets.network && !sessionReceiverMac.isNullOrBlank() &&
++                                receiverProof != null && receiverProof == CarLog.token(diagnosticId, sockets.network.networkHandle)
++                            if (!verified) {
++                                ParkedCaster.report.note(diagnosticId, ParkedReport.Event.TARGET_UNVERIFIED)
++                                fail(ctx.getString(io.github.hypercar.R.string.lp_mismatch),
++                                    expectedAttempt = diagnosticId, allowReconnect = false, expectedEngine = callbackOwner)
++                                return@launch
++                            }
++                            CarLog.owner(receiverProof)
+                             try {
+                                 ParkedCaster.run(ctx.applicationContext, diagnosticId, callbackOwner, ::current) {
+                                     connectionDiagnostics.mark(diagnosticId, ConnectionDiagnostics.Stage.UI_STARTED)
+diff --git a/app/src/main/java/io/github/hypercar/session/ParkedPolicy.kt b/app/src/main/java/io/github/hypercar/session/ParkedPolicy.kt
+index 145ebf1..c70652b 100644
+--- a/app/src/main/java/io/github/hypercar/session/ParkedPolicy.kt
++++ b/app/src/main/java/io/github/hypercar/session/ParkedPolicy.kt
+@@ -51,7 +51,8 @@ internal class ParkedReport {
+         route.clear()
+     }
+     @Synchronized fun note(id: Long, event: Event) {
+-        if (id == attempt && id > 0) seen.add(event)
++        if (id == attempt && id > 0 && seen.add(event))
++            io.github.hypercar.gate.CarLog.mark(id, event.name)
+     }
+     @Synchronized fun route(id: Long, ipv6: Boolean, state: io.github.hypercar.net.ControlRouteReadiness.Status) {
+         if (id == attempt && id > 0) route.add((if (ipv6) "v6_link_local:" else "v4:") + state.name)
+@@ -59,7 +60,7 @@ internal class ParkedReport {
+     @Synchronized fun text(id: Long, milestones: List<String>): String {
+         if (id == 0L || id != attempt) return "LinkProbe | NO_CURRENT_ATTEMPT"
+         val safe = milestones.filter { it in allowed }
+-        return "LinkProbe Android 0.2.7.1 | profile=$selected\nstages=" + safe.joinToString(",") +
++        return "LinkProbe Android 0.2.8.0 | profile=$selected\nstages=" + safe.joinToString(",") +
+             "\nroute=" + route.joinToString(",") + "\nobserved=" + seen.joinToString(",") +
+             "\nreceiver_display=UNKNOWN receiver_audio=UNKNOWN"
+     }
+diff --git a/app/src/main/java/io/github/hypercar/ui/screens/HomeScreen.kt b/app/src/main/java/io/github/hypercar/ui/screens/HomeScreen.kt
+index fc5cec4..926430e 100644
+--- a/app/src/main/java/io/github/hypercar/ui/screens/HomeScreen.kt
++++ b/app/src/main/java/io/github/hypercar/ui/screens/HomeScreen.kt
+@@ -105,7 +105,45 @@ fun HomeScreen(
+     LocalConfiguration.current
+     val profileLabel = selection.displayLabel(context)
+     val badgeKey = (selection.profile ?: selection.lockedProfile)?.badgeKey.orEmpty()
+-    val startBlockReason = (listOfNotNull(selection.blockReason(context)) + startup.manualIssues.map { it.localizedStatus(context) }).joinToString(stringResource(R.string.phone_issue_separator))
++    val parked = startup.source == io.github.hypercar.session.ParkedPolicy.SOURCE
++    val needsTarget = parked && SettingsStore.targetCarMac.isNullOrBlank()
++    var confirmParked by remember { mutableStateOf(false) }
++    val startAction: () -> Unit = { if (parked) confirmParked = true else onStart() }
++    if (confirmParked) {
++        var phone by remember { mutableStateOf(false) }
++        var noAdb by remember { mutableStateOf(false) }
++        val target = SettingsStore.targetCarMac
++        androidx.compose.material3.AlertDialog(
++            onDismissRequest = { confirmParked = false },
++            title = { Text("确认连接已配对车机") },
++            text = {
++                Column(Modifier.verticalScroll(rememberScrollState())) {
++                    Text("所选车机：" + (SettingsStore.targetCarName ?: "请在我的车机核对") + " · " + profileLabel)
++                    Text("IDC23 请在我的车机中手动选择 BMW ID9。请确认车辆为本人所有且已挂 P 挡。")
++                    Row {
++                        androidx.compose.material3.Checkbox(phone, { phone = it })
++                        Text("确认在真实手机与上述本人车辆上驻车测试")
++                    }
++                    Row {
++                        androidx.compose.material3.Checkbox(noAdb, { noAdb = it })
++                        Text("已确认当前环境无受支持的 ADB 配对入口（可选，不影响连接）")
++                    }
++                }
++            },
++            confirmButton = {
++                TextButton(enabled = phone && target != null, onClick = {
++                    confirmParked = false
++                    if (target != null && target == SettingsStore.targetCarMac &&
++                        SettingsStore.carSource == io.github.hypercar.session.ParkedPolicy.SOURCE) {
++                        io.github.hypercar.gate.CarLog.confirmPhone(noAdb)
++                        onStart()
++                    }
++                }) { Text("确认连接") }
++            },
++            dismissButton = { TextButton(onClick = { confirmParked = false }) { Text("取消") } }
++        )
++    }
++    val startBlockReason = (listOfNotNull(selection.blockReason(context), if (needsTarget) stringResource(R.string.lp_target) else null) + startup.manualIssues.map { it.localizedStatus(context) }).joinToString(stringResource(R.string.phone_issue_separator))
+     // 权限检查卡在两种布局里共用
+     @Composable
+     fun Checklist() {
+@@ -126,6 +164,8 @@ fun HomeScreen(
+     }
+     @Composable
+     fun Setup() {
++        io.github.hypercar.gate.FinalGateEntries(snapshot.link is LinkState.Connected || snapshot.link is LinkState.Negotiating)
++        if (needsTarget) Text(stringResource(R.string.lp_target), color = AmberWarning)
+         if (!startup.manualReady) {
+             Text(stringResource(R.string.phone_first_setup_title), color = TextPrimary,
+                 style = MaterialTheme.typography.titleMedium)
+@@ -159,12 +199,12 @@ fun HomeScreen(
+                 ) {
+                     Setup()
+                     StatusHeroCard(
+-                        startEnabled = startup.manualReady && selection.profile != null,
++                        startEnabled = startup.manualReady && selection.profile != null && !needsTarget,
+                         startBlockReason = startBlockReason,
+                         link = snapshot.homeLink,
+                         connectionAttemptId = snapshot.connectionAttemptId,
+                         autoConnectEnabled = autoConnect,
+-                        onStartClick = onStart,
++                        onStartClick = startAction,
+                         onMakeDiscoverable = onMakeDiscoverable,
+                         onStopClick = onStop,
+                         onToggleAutoConnect = onToggleAutoConnect,
+@@ -207,12 +247,12 @@ fun HomeScreen(
+                 Setup()
+                 // 第一张卡：实时步骤（Negotiating 时显示 link.step）
+                 StatusHeroCard(
+-                    startEnabled = startup.manualReady && selection.profile != null,
++                    startEnabled = startup.manualReady && selection.profile != null && !needsTarget,
+                     startBlockReason = startBlockReason,
+                     link = snapshot.homeLink,
+                     connectionAttemptId = snapshot.connectionAttemptId,
+                     autoConnectEnabled = autoConnect,
+-                    onStartClick = onStart,
++                    onStartClick = startAction,
+                     onMakeDiscoverable = onMakeDiscoverable,
+                     onStopClick = onStop,
+                     onToggleAutoConnect = onToggleAutoConnect,
+@@ -442,6 +482,8 @@ private fun ParkedControls() {
+     TextButton(onClick = { io.github.hypercar.carui.MusicBridge.openAccessSettings(ctx) }) {
+         Text(stringResource(R.string.lp_notifications))
+     }
++    if (owner == null) Text("完成接收端验证并编码首帧后才可发送或停止单曲。离车试听请打开首页「离车网络测试」。",
++        style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+     TextButton(enabled = owner != null, onClick = {
+         requested = owner
+         runCatching { picker.launch(arrayOf("audio/*")) }.onFailure {
+diff --git a/app/src/main/res/values-b+zh+Hans/phone_strings.xml b/app/src/main/res/values-b+zh+Hans/phone_strings.xml
+index a1c6e10..4b97907 100644
+--- a/app/src/main/res/values-b+zh+Hans/phone_strings.xml
++++ b/app/src/main/res/values-b+zh+Hans/phone_strings.xml
+@@ -113,7 +113,7 @@
+     <string name="phone_stop">"停止"</string>
+     <string name="phone_stopping">"停止中…"</string>
+     <string name="phone_retry_connection">"重试连接"</string>
+-    <string name="phone_start_connection">"启动连接"</string>
++    <string name="phone_start_connection">"连接已配对车机"</string>
+     <string name="phone_home">"主页"</string>
+     <string name="phone_settings">"设置"</string>
+     <string name="phone_diagnostics">"诊断"</string>
+diff --git a/app/src/main/res/values/phone_strings.xml b/app/src/main/res/values/phone_strings.xml
+index 335510a..85b700f 100644
+--- a/app/src/main/res/values/phone_strings.xml
++++ b/app/src/main/res/values/phone_strings.xml
+@@ -113,7 +113,7 @@
+     <string name="phone_stop">"Stop"</string>
+     <string name="phone_stopping">"Stopping…"</string>
+     <string name="phone_retry_connection">"Retry connection"</string>
+-    <string name="phone_start_connection">"Start connection"</string>
++    <string name="phone_start_connection">"Connect to paired receiver"</string>
+     <string name="phone_home">"Home"</string>
+     <string name="phone_settings">"Settings"</string>
+     <string name="phone_diagnostics">"Diagnostics"</string>
+diff --git a/app/src/test/java/io/github/hypercar/gate/FinalGateTest.kt b/app/src/test/java/io/github/hypercar/gate/FinalGateTest.kt
+new file mode 100644
+index 0000000..0c0689f
+--- /dev/null
++++ b/app/src/test/java/io/github/hypercar/gate/FinalGateTest.kt
+@@ -0,0 +1,114 @@
++// SPDX-License-Identifier: GPL-3.0-only
++package io.github.hypercar.gate
++
++import io.github.hypercar.net.SessionSocketLease
++import java.io.ByteArrayInputStream
++import java.io.ByteArrayOutputStream
++import java.net.InetAddress
++import java.security.MessageDigest
++import java.util.zip.ZipInputStream
++import org.json.JSONObject
++import org.junit.Assert.*
++import org.junit.Test
++
++class FinalGateTest {
++    private val key = LeaseKey(55, 3, 2048, "wlan9")
++    private fun ip(s: String) = InetAddress.getByName(s)
++    private fun prefix(s: String, n: Int, direct: Boolean = true, iface: String = key.iface) =
++        BenchPolicy.Prefix(ip(s), n, iface, direct)
++    private val ll = prefix("fe80::1", 64)
++    private val v4 = prefix("192.168.4.1", 24)
++    private val route = prefix("fe80::", 64)
++    private fun tryV6(ips: List<BenchPolicy.Prefix>, routes: List<BenchPolicy.Prefix>?, actual: LeaseKey? = key) =
++        BenchPolicy.gate(key, actual, ip("fe80::2"), 7, ips, routes)
++    @Test fun sameInterfaceAndScopeWithSourceAndNonDefaultDirectRouteOnly() {
++        assertEquals(RouteGate.WAIT_SOURCE, tryV6(listOf(v4), listOf(route)).gate)
++        assertEquals(RouteGate.WAIT_ROUTE, tryV6(listOf(ll), listOf(prefix("::", 0))).gate)
++        assertEquals(RouteGate.UNKNOWN, tryV6(listOf(ll), null).gate)
++        assertEquals(Evidence.PRESENT, tryV6(emptyList(), listOf(route)).route)
++        assertEquals(RouteGate.WAIT_SOURCE, tryV6(listOf(prefix("2001:db8::a",64)), listOf(route)).gate)
++        assertEquals(RouteGate.WAIT_ROUTE, tryV6(listOf(ll), listOf(route.copy(iface="mobile"))).gate)
++        assertEquals(RouteGate.WAIT_ROUTE, tryV6(listOf(ll), listOf(route, prefix("fe80::2", 128, false))).gate)
++        assertEquals(RouteGate.WAIT_SOURCE, tryV6(listOf(ll.copy(iface="wlan1")), listOf(route)).gate)
++        assertEquals(RouteGate.READY_CANDIDATE, tryV6(listOf(ll), listOf(route)).gate)
++        assertEquals("SCOPE_MISMATCH", BenchPolicy.gate(key,key,ip("fe80::2%3"),7,listOf(ll),listOf(route)).code)
++        assertEquals(RouteGate.LOST, tryV6(listOf(ll), listOf(route), key.copy(networkHandle = 1024)).gate)
++        assertEquals(RouteGate.LOST, tryV6(listOf(ll), listOf(route), key.copy(generation = 4)).gate)
++        assertEquals(RouteGate.LOST, tryV6(listOf(ll), listOf(route), key.copy(iface = "other")).gate)
++        assertEquals(RouteGate.EXPIRED, BenchPolicy.gate(key,key,ip("fe80::2"),7,listOf(ll),listOf(route),true).gate)
++    }
++    @Test fun explicitPrivatePeersOnlyAndNoAmbiguousWifi() {
++        fun tryV4(host: String) = BenchPolicy.gate(key,key,ip(host),0,listOf(v4),listOf(prefix("192.168.4.0",24)))
++        assertNotNull(tryV4("192.168.4.30").path)
++        for (s in listOf("192.168.4.1","192.168.4.0","192.168.4.255","192.168.8.3",
++            "8.8.8.8","127.0.0.1","224.0.0.1","::1","::","ff02::1","2001:db8::5")) assertNull(tryV4(s).path)
++        val ula = prefix("fd22::a", 64)
++        assertNotNull(BenchPolicy.gate(key,key,ip("fd22::2"),0,listOf(ula),listOf(prefix("fd22::",64))).path)
++        assertEquals("PERMISSION_DENIED", BenchPolicy.guard(1,false,true))
++        assertEquals("USER_CANCELLED", BenchPolicy.guard(1,true,false))
++        assertEquals("MULTIPLE_WIFI", BenchPolicy.guard(2,true,true))
++        assertEquals("WIFI_NOT_VISIBLE", BenchPolicy.guard(0,true,true))
++    }
++    @Test fun nonceNotEchoAndNoCodeOnWire() {
++        val p = Proof("00123456",ByteArray(16))
++        val nonce = "0".repeat(32)
++        fun reply(code:String):ByteArray {
++            val mac = MessageDigest.getInstance("SHA-256").digest("HP028-ACK|$nonce|$code".toByteArray())
++            return ("HP028-ACK " + nonce + " " + mac.joinToString("") { "%02x".format(it) } + "\n").toByteArray()
++        }
++        fun verify(bytes:ByteArray) = p.verify(ByteArrayInputStream(bytes)) {}
++        assertFalse(String(p.request).contains("00123456"))
++        assertFalse(verify(p.request))
++        assertFalse(verify(reply("00123457")))
++        assertFalse(verify(reply("00123456").dropLast(1).toByteArray()))
++        assertFalse(verify(ByteArray(300)))
++        assertTrue(verify(reply("00123456")))
++        assertFalse(Proof("00123456").verify(ByteArrayInputStream(reply("00123456"))) {})
++    }
++    @Test fun terminationStaleCallbacksAndRedactedZip() {
++        var clock = 1234L
++        val run = Run(Origin.HOST) { clock }
++        val stale = run.stamp()
++        run.note(Stage.NETWORK_REQUEST, Result.WAIT)
++        run.rotate()
++        run.note(Stage.AVAILABLE, Result.PASS, expected = stale)
++        clock += 42
++        run.note(Stage.LINK_PROPERTIES, Result.PASS)
++        run.finish()
++        run.note(Stage.AUTHORIZED_SESSION, Result.PASS)
++        val events = run.events()
++        assertEquals(listOf(0L,42L),events.map { it.elapsed })
++        assertNotEquals(events.first().stamp.alias,events.last().stamp.alias)
++        val data = ByteArrayOutputStream()
++        Export(events).save(data)
++        val pair = ZipInputStream(ByteArrayInputStream(data.toByteArray())).use { z ->
++            List(2) { z.nextEntry.name to String(z.readBytes()) }.toMap()
++        }
++        val series = JSONObject(pair.getValue("summary.json")).getJSONArray("events")
++        assertEquals(2, series.length())
++        assertEquals(14, series.getJSONObject(0).length())
++        assertEquals(2,pair.getValue("timeline.jsonl").trim().lines().size)
++        assertFalse(pair.values.any { "wlan9" in it || "fe80" in it || "00123456" in it })
++        val session = Run(Origin.CAR_PHONE) { clock }
++        session.note(Stage.AUTHORIZED_SESSION, Result.PASS, Code.OK, Kind.AUTHORIZED_SESSION)
++        session.rotate(); session.finish()
++        session.receiver(List(4){Result.NOT_RUN})
++        assertEquals(5,session.events().size)
++        assertTrue(session.events().all { it.stamp == session.events().first().stamp })
++    }
++    @Test fun concurrentLossClosesOnlyOwnedInFlightSocketOnce() {
++        val lease = SessionSocketLease("wifi")
++        var closed = 0
++        val socket = java.io.Closeable { closed++ }
++        assertTrue(lease.acceptInterface("wlan9"))
++        assertFalse(lease.acceptInterface("wlan1"))
++        assertThrows(java.io.IOException::class.java) {
++            lease.open({socket}, {_,_->}, {
++                lease.invalidate()
++                assertEquals(1,closed)
++            }, { fail() })
++        }
++        lease.invalidate()
++        assertEquals(1,closed)
++    }
++}
+diff --git a/rust-core/src/airplay.rs b/rust-core/src/airplay.rs
+index 2e688f6..e062f41 100644
+--- a/rust-core/src/airplay.rs
++++ b/rust-core/src/airplay.rs
+@@ -1026,6 +1026,13 @@ async fn negotiate_connection(
+     } else {
+         activate_session(&channel, &declaration, &p.pipeline).await?;
+     }
++    // LinkProbe 2026-12-16: local evidence, no keys or identifiers cross JNI.
++    // RECORD alone and a legacy unverified receiver are deliberately insufficient.
++    // Connected + current owner + selected receiver are checked separately by Android.
++    if shared_secret.is_some() && verified_receiver_key.is_some() &&
++        p.receiver_id.is_some() && p.pipeline.lock().record_accepted {
++        emit_state("linkprobe_receiver_proof", "");
++    }
+     emit_log(&format!("TIMING: after RECORD/resource response {}",p.pipeline.lock().timing.summary()));
+     // #346: Some receivers keep Wi-Fi iAP2 silent even during playback.
+     // Require continuity across both control sockets and a live, authenticated BT route.
+diff --git a/version.properties b/version.properties
+index 0b5e402..543915b 100644
+--- a/version.properties
++++ b/version.properties
+@@ -2,5 +2,5 @@
+ # Bump both values once per uncommitted local build/install batch; see AGENTS.md.
+ # Rebuilds in the same batch keep the version; commit this file with the code.
+ # versionCode stays above existing local installs; it is independent of the display number.
+-versionName=0.2.7.1
+-versionCode=20701
++versionName=0.2.8.0
++versionCode=20800
