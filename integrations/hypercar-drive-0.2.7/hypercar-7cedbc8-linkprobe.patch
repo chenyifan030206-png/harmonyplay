@@ -335,7 +335,7 @@ index 881e5a1..a90bec4 100644
          val elapsed = ((a.ended ?: clockMillis()) - a.started).coerceAtLeast(0)
          val milestones = a.reached.entries.joinToString(",") { (stage, ms) -> "$stage@${ms}ms" }
 diff --git a/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt b/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt
-index fbc8426..7a06609 100644
+index fbc8426..8585c94 100644
 --- a/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt
 +++ b/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt
 @@ -49,6 +49,9 @@ import io.github.hypercar.iap2.Iap2EndpointUpdate
@@ -427,17 +427,29 @@ index fbc8426..7a06609 100644
                  ctrlAdvertiser?.let { advertiser ->
                      synchronized(advertiser) {
                          if (sessionNetworkMonitor === this && boundNetwork == network && ctrlAdvertiser === advertiser)
-@@ -4331,7 +4360,8 @@ object HyperCarRepo {
+@@ -4328,10 +4357,20 @@ object HyperCarRepo {
+                         null
+                     }
+                     val apHost = mdnsEndpoint?.host ?: host
++                    // In this source the receiver must supply the service port. Never probe a list
++                    // of fallback ports when an authorized invitation/service is still outstanding.
++                    if (sessionCarSource == ParkedPolicy.SOURCE && mdnsEndpoint == null && !haveEndpoint) {
++                        ParkedCaster.report.note(diagnosticId, ParkedReport.Event.WAITING_EXPLICIT_ENDPOINT)
++                        waitForInvitation("等待本轮车机明确的服务地址和端口")
++                        continue@activation
++                    }
                      val candidatePorts = if (mdnsEndpoint != null) {
                          listOf(mdnsEndpoint.port)
                      } else if (haveEndpoint) {
 -                        listOfNotNull(endpoint.airPlayPort, candidate.fallbackPort).distinct()
-+                        if (ParkedPolicy.guarded(android.os.Build.VERSION.SDK_INT, headUnit.id, endpoint.ipAddresses)) listOf(endpoint.airPlayPort)
++                        if (sessionCarSource == ParkedPolicy.SOURCE ||
++                            ParkedPolicy.guarded(android.os.Build.VERSION.SDK_INT, headUnit.id, endpoint.ipAddresses))
++                            listOf(endpoint.airPlayPort)
 +                        else listOfNotNull(endpoint.airPlayPort, candidate.fallbackPort).distinct()
                      } else {
                          headUnit.fallbackAirplayPorts.distinct().ifEmpty { listOf(7000) }
                      }
-@@ -6836,6 +6866,17 @@ object HyperCarRepo {
+@@ -6836,6 +6875,17 @@ object HyperCarRepo {
              initial.distinctBy { it.host }.forEach(hints::advertised)
          }
          var tries = 0
@@ -455,7 +467,7 @@ index fbc8426..7a06609 100644
          val connector = AirplayEndpointConnector(
              current = {
                  val current = connectionAttemptId == attempt && sessionLive.get() &&
-@@ -6848,8 +6889,14 @@ object HyperCarRepo {
+@@ -6848,8 +6898,14 @@ object HyperCarRepo {
              now = { SystemClock.elapsedRealtime() },
              open = { target: AirplayTarget ->
                  tries++
@@ -472,7 +484,7 @@ index fbc8426..7a06609 100644
                      checkBeforeDial()
                      if (checkDiscoveryRoute != null) {
                          checkDiscoveryRoute(target)
-@@ -6867,9 +6914,16 @@ object HyperCarRepo {
+@@ -6867,9 +6923,16 @@ object HyperCarRepo {
                  val report = lateAirplayEndpoint.reportForAirplayDial(fromCache)
                  val late = lateAirplayTarget(context, sockets.network, report, next?.host, preferredRoute = connectedCache)
                      ?.takeUnless { skipAttemptedPort(it) { next } }
@@ -491,7 +503,7 @@ index fbc8426..7a06609 100644
                      newInvite != null -> {
                          val target = newInvite
                          log("ENDPOINT: 新 ctrl 邀请 → $target（同地址保留明确端口）")
-@@ -6885,30 +6939,46 @@ object HyperCarRepo {
+@@ -6885,30 +6948,46 @@ object HyperCarRepo {
                  val invitedHost = usableCtrlInvitation(advertiser, invitation)?.host
                  val identity = io.github.hypercar.iap2.Iap2Peer.softwareIdentityFor(coordinator?.activePeerAddress ?: peer)
                  log("ENDPOINT: 旧目标暂不可用，在网络 #${sockets.network} 重新查询 _airplay._tcp（最多 ${timeout}ms）")
@@ -543,7 +555,7 @@ index fbc8426..7a06609 100644
      }
  
      /** 本轮控制连接与后续媒体连接共用固定 Network，不轮询其他 Wi-Fi/默认网络。 */
-@@ -6918,6 +6988,7 @@ object HyperCarRepo {
+@@ -6918,6 +6997,7 @@ object HyperCarRepo {
          host: String,
          port: Int,
          timeoutMillis: Int = CONTROL_CONNECT_TIMEOUT_MILLIS.toInt(),
@@ -551,7 +563,7 @@ index fbc8426..7a06609 100644
          beforeConnect: () -> Unit = {},
      ): Int? {
          var acquiredFd: Int? = null
-@@ -6925,10 +6996,12 @@ object HyperCarRepo {
+@@ -6925,10 +7005,12 @@ object HyperCarRepo {
              return withContext(Dispatchers.IO) {
                  val startedAt = SystemClock.elapsedRealtime()
                  try {
@@ -565,7 +577,7 @@ index fbc8426..7a06609 100644
                  } catch (cancelled: CancellationException) {
                      throw cancelled
                  } catch (error: Exception) {
-@@ -7052,21 +7125,25 @@ object HyperCarRepo {
+@@ -7052,21 +7134,25 @@ object HyperCarRepo {
      @Volatile private var sessionSockets: SessionSocketLease<Network>? = null
  
      private fun openTcpFd(sockets: SessionSocketLease<Network>, host: String, port: Int, timeout: Int,
@@ -595,7 +607,7 @@ index fbc8426..7a06609 100644
  
      private fun pairingRecoveryAllowed(
          recovery: ReceiverKeyRecovery, receiver: String, current: CarPlayEndpoint, network: Network,
-@@ -7158,11 +7235,16 @@ object HyperCarRepo {
+@@ -7158,11 +7244,16 @@ object HyperCarRepo {
          @Synchronized override fun onPipeline(json: String) {
              val next = io.github.hypercar.core.PipelineDiagnostics.parse(json) ?: return
              if (!sessionLive.get() || proactiveActivation.get()?.rejected == true) return
@@ -612,7 +624,7 @@ index fbc8426..7a06609 100644
                  fallbackToRemember?.let { identity ->
                      fallbackToRemember = null
                      if (SettingsStore.savedPhoneMac.remember(identity.settingsRevision, identity.address, identity.source))
-@@ -7291,6 +7373,14 @@ object HyperCarRepo {
+@@ -7291,6 +7382,14 @@ object HyperCarRepo {
                          sessionHadLink = true
                          sessionReceiverMac ?: iap2?.activePeerAddress ?: aclCarMac ?: SettingsStore.targetCarMac
                      }
@@ -627,7 +639,7 @@ index fbc8426..7a06609 100644
                      activation?.connected()
                      engineCallbacks.setProjection(callbackOwner, true)
                      sessionIdentity?.let { ensurePairingIdentity(it) }
-@@ -7301,7 +7391,8 @@ object HyperCarRepo {
+@@ -7301,7 +7400,8 @@ object HyperCarRepo {
                      }
                      connectionDiagnostics.mark(diagnosticId, ConnectionDiagnostics.Stage.CONTROL_READY)
                      connectionDiagnostics.report().lastOrNull()?.let { log(it) }
@@ -637,7 +649,7 @@ index fbc8426..7a06609 100644
                      streaming = true
                      val receiverName = knownReceiverName(
                          mac, SettingsStore.targetCarMac, SettingsStore.targetCarName,
-@@ -7381,7 +7472,28 @@ object HyperCarRepo {
+@@ -7381,7 +7481,28 @@ object HyperCarRepo {
                      if (ctx != null && carLifeLinkTripAllowed) {
                          io.github.hypercar.navigation.AmapLinkProbe.start(ctx)
                      }
@@ -667,7 +679,7 @@ index fbc8426..7a06609 100644
                          sessionUiJob?.cancel()
                          sessionUiJob = scope.launch {
                              fun current() = sessionLive.get() && streaming && connectionAttemptId == diagnosticId &&
-@@ -7467,7 +7579,8 @@ object HyperCarRepo {
+@@ -7467,7 +7588,8 @@ object HyperCarRepo {
          }
  
          override fun onForceKeyFrame() {
@@ -677,7 +689,14 @@ index fbc8426..7a06609 100644
          }
  
          override fun onViewAreaChoices(revision: Long, uuid: String, targets: IntArray) {
-@@ -7502,6 +7615,7 @@ object HyperCarRepo {
+@@ -7496,12 +7618,14 @@ object HyperCarRepo {
+         }
+ 
+         override fun onReceiverUi(kind: String, payload: String) {
++            if (sessionCarSource == ParkedPolicy.SOURCE) return
+             io.github.hypercar.carui.CarReceiverUi.handle(kind, payload, externalSource = sessionCarLifeMode)
+         }
+ 
          override fun onMediaKey(usage: Int) = prepareMediaKey(usage).invoke()
  
          override fun prepareMediaKey(usage: Int): () -> Unit {
@@ -685,6 +704,22 @@ index fbc8426..7a06609 100644
              val attempt = connectionAttemptId
              val engine = RustCoreBridge.nativeVoiceKeyToken()
              val context = appContext()
+@@ -7535,6 +7659,7 @@ object HyperCarRepo {
+         }
+ 
+         override fun onMicrophonePcm(owner: Long, token: Long, pcm: ByteArray, rate: Int, end: Boolean) {
++            if (sessionCarSource == ParkedPolicy.SOURCE) return
+             val attempt = connectionAttemptId
+             appContext()?.let { context ->
+                 io.github.hypercar.carui.CarSpeechValidation.receive(context, token, pcm, rate, end) {
+@@ -7544,6 +7669,7 @@ object HyperCarRepo {
+         }
+ 
+         override fun onVoiceAssistant() {
++            if (sessionCarSource == ParkedPolicy.SOURCE) return
+             val attempt = connectionAttemptId
+             if (sessionLive.get()) io.github.hypercar.carui.CarVoiceAssistant.wake {
+                 sessionLive.get() && connectionAttemptId == attempt
 diff --git a/app/src/main/java/io/github/hypercar/session/ParkedAudio.kt b/app/src/main/java/io/github/hypercar/session/ParkedAudio.kt
 new file mode 100644
 index 0000000..c4c65fa
@@ -1041,7 +1076,7 @@ index 0000000..42cbadc
 +}
 diff --git a/app/src/main/java/io/github/hypercar/session/ParkedPolicy.kt b/app/src/main/java/io/github/hypercar/session/ParkedPolicy.kt
 new file mode 100644
-index 0000000..747424d
+index 0000000..145ebf1
 --- /dev/null
 +++ b/app/src/main/java/io/github/hypercar/session/ParkedPolicy.kt
 @@ -0,0 +1,70 @@
@@ -1086,7 +1121,7 @@ index 0000000..747424d
 +/** Input facts for a parked-test report; never includes the contents of a notification or audio URI. */
 +internal class ParkedReport {
 +    enum class Event { ENCODER_STARTED, CANVAS_DRAWN, FRAME_ENCODED, NAV_CUE, PCM_SUBMITTED,
-+        TARGET_UNVERIFIED, DISPLAY_UNAVAILABLE, AUDIO_UNAVAILABLE, VIDEO_WRITTEN, AUDIO_SIGNAL_PACKET }
++        WAITING_EXPLICIT_ENDPOINT, TARGET_UNVERIFIED, DISPLAY_UNAVAILABLE, AUDIO_UNAVAILABLE, VIDEO_WRITTEN, AUDIO_SIGNAL_PACKET }
 +    private val seen = linkedSetOf<Event>()
 +    private var attempt = 0L
 +    private var selected = "other"
@@ -1139,28 +1174,59 @@ index ea46bb6..1593e0f 100644
      val automaticReady: Boolean get() = automaticIssues.isEmpty()
      // A short ACL/companion wake can precede delivery of the Shizuku Binder.
 diff --git a/app/src/main/java/io/github/hypercar/settings/SettingsStore.kt b/app/src/main/java/io/github/hypercar/settings/SettingsStore.kt
-index 3db0eae..58ba9df 100644
+index 3db0eae..497ea7a 100644
 --- a/app/src/main/java/io/github/hypercar/settings/SettingsStore.kt
 +++ b/app/src/main/java/io/github/hypercar/settings/SettingsStore.kt
-@@ -147,7 +147,7 @@ object SettingsStore {
+@@ -145,9 +145,9 @@ object SettingsStore {
+     val standbyPaused: Boolean
+         get() = automaticPause == io.github.hypercar.session.AutomaticConnectionPause.UNTIL_RESUMED
  
-     /** 默认开启，启动条件满足后开始监听。 */
+-    /** 默认开启，启动条件满足后开始监听。 */
++    /** 实验包默认关闭自动监听。 */
      var autoConnect: Boolean
 -        get() = p().getBoolean(KEY_AUTO_CONNECT, true)
 +        get() = p().getBoolean(KEY_AUTO_CONNECT, false)
          set(v) = p().edit().putBoolean(KEY_AUTO_CONNECT, v).apply()
  
      internal fun compatibilityCaffEnabled(mac: String?): Boolean =
-@@ -171,7 +171,7 @@ object SettingsStore {
+@@ -169,9 +169,9 @@ object SettingsStore {
+         get() = p().getBoolean("screen_resource_lifecycle", false)
+         set(v) = p().edit().putBoolean("screen_resource_lifecycle", v).apply()
  
-     /** 选中的车机档案 id（见 `headunit/HeadUnitProfile.kt`）；默认宝马 iD8.5。 */
+-    /** 选中的车机档案 id（见 `headunit/HeadUnitProfile.kt`）；默认宝马 iD8.5。 */
++    /** 选中的车机档案 id（见 `headunit/HeadUnitProfile.kt`）；实验包新安装默认 BMW ID9（IDC23）。 */
      var headUnitProfileId: String
 -        get() = p().getString(KEY_HEAD_UNIT, "bmw_id85") ?: "bmw_id85"
 +        get() = p().getString(KEY_HEAD_UNIT, "bmw_id9") ?: "bmw_id9"
          set(v) = p().edit().putString(KEY_HEAD_UNIT, v).apply()
  
      var hcp3Trial: Hcp3Trial
-@@ -668,7 +668,7 @@ object SettingsStore {
+@@ -445,7 +445,7 @@ object SettingsStore {
+ 
+     internal val yadea = YadeaSettings(::p)
+ 
+-    /** 车机画面来源：自绘车机首页、系统 CarWith 或手机 CarLife+。 */
++    /** 车机画面来源：驻车卡片、自绘车机首页、系统 CarWith 或手机 CarLife+。 */
+     var carSource: String
+         get() = p().getString("car_source", "car_ui") ?: "car_ui"
+         set(v) = p().edit().putString("car_source", v).apply()
+@@ -630,7 +630,7 @@ object SettingsStore {
+             if (headUnitProfile.id == io.github.hypercar.headunit.HeadUnitProfiles.BMW_ID85.id) {
+                 append("\"bmw_id85_siri_prewarm\":true,")
+             }
+-            if (!carWithSource && selfCallAudio) append("\"self_call_audio\":true,")
++            if (!carWithSource && selfCallAudio && carSource != "parked_cards") append("\"self_call_audio\":true,")
+             if (profile.mbuxMediaCompat && !receiverModel.isNullOrBlank()) {
+                 append("\"receiver_model\":").append(org.json.JSONObject.quote(receiverModel)).append(",")
+             }
+@@ -664,11 +664,13 @@ object SettingsStore {
+             // Public CarLife+ keeps its phone microphone, as in the reference.
+             // The existing Xiaomi car-microphone bridge remains unchanged.
+             append("\"carwith_microphone\":").append(profile.airplayAudioEnabled && carWithSource && !systemCarLifeSource).append(",")
+-            append("\"video_codec\":\"").append(VideoCodecPolicy.forHardware(videoCodec, VideoHardwareCapabilities.hevcEncoderAvailable)).append("\",")
++            append("\"video_codec\":\"").append(VideoCodecPolicy.forHardware(
++                if (carSource == "parked_cards") "h264" else videoCodec,
++                VideoHardwareCapabilities.hevcEncoderAvailable)).append("\",")
              append("\"bmw_capabilities\":").append(profile.protocolProfileId.startsWith("bmw_")).append(",")
              append("\"audio_codec\":\"").append(audioCodec).append("\",")
              append("\"independent_navigation_audio\":").append(independentNavigationAudio).append(",")
