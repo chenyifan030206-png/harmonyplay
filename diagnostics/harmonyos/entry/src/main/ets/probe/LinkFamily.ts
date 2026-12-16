@@ -1,6 +1,6 @@
 type FamilyStatus = string
 
-function ipv6Parts(input: string): number[] {
+export function ipv6Parts(input: string): number[] {
   const raw = input.split('%')[0].toLowerCase()
   if (!raw.includes(':') || !/^[0-9a-f:]+$/.test(raw)) return []
   const halves = raw.split('::')
@@ -20,7 +20,7 @@ function ipv6Parts(input: string): number[] {
   return result
 }
 
-function samePrefix(a: number[], b: number[], bits: number): boolean {
+export function samePrefix(a: number[], b: number[], bits: number): boolean {
   if (a.length !== 8 || b.length !== 8 || !Number.isInteger(bits) || bits < 10 || bits > 128) return false
   for (let i = 0; i < 8; i++) {
     const used = Math.min(16, bits - i * 16)
@@ -31,7 +31,7 @@ function samePrefix(a: number[], b: number[], bits: number): boolean {
   return true
 }
 
-function linkLocal(a: number[]): boolean {
+export function linkLocal(a: number[]): boolean {
   return a.length === 8 && a[0] >= 0xfe80 && a[0] <= 0xfebf
 }
 
@@ -41,7 +41,9 @@ export class RouteSample {
   iface: string
   viaGateway: boolean
   excluded: boolean
+  readonly family: number
   constructor(address: string, bits: number, iface: string, viaGateway: boolean, excluded: boolean) {
+    this.family = address.includes(':') ? 6 : 4
     this.address = address
     this.bits = bits
     this.iface = iface

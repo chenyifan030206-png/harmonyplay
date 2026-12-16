@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.5.0)
+project(LinkProbeBench LANGUAGES CXX)
+if(DEFINED PACKAGE_FIND_FILE)
+    include(${PACKAGE_FIND_FILE})
+endif()
+add_library(hpbench SHARED v6_bench.cpp)
+target_compile_features(hpbench PRIVATE cxx_std_17)
+target_link_libraries(hpbench PUBLIC libace_napi.z.so libnet_connection.so)
