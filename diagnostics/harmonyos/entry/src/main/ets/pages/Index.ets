@@ -1,3 +1,5 @@
+import { LocalMediaPanel } from './LocalMediaPanel'
+import { recordCapability } from '../probe/GateLog'
 import { HandoffPanel } from './HandoffPanel'
 import { common } from '@kit.AbilityKit'
 import { Findings, Outcome, preview, parkedPreview } from '../probe/Observations'
@@ -109,6 +111,12 @@ struct Index {
       this.first = this.frame
     }
   }
+  private reportAuth(stage: string, outcome: Outcome): void {
+    if (outcome === Outcome.Authorized || outcome === Outcome.Public) recordCapability(stage, 'PASS', 'API_OBSERVED')
+    else if (outcome === Outcome.Permission) recordCapability(stage, 'FAIL', 'PERMISSION_DENIED')
+    else if (outcome === Outcome.Unavailable) recordCapability(stage, 'UNSUPPORTED', 'API_UNSUPPORTED')
+    else recordCapability(stage, 'UNKNOWN', 'API_NO_RECEIPT')
+  }
   private async run(task: string): Promise<void> {
     if (this.busy) return
     this.busy = true
@@ -116,11 +124,13 @@ struct Index {
     try {
       if (task === 'BT') {
         this.bt = await radio(this.context(), this.f)
+        this.reportAuth('BT_RADIO', this.f.radio)
       } else if (task === 'NET') {
         this.wifiText = await wifi(this.f)
         this.udpText = await loopback(this.f)
       } else if (task === 'MIC') {
         this.mic = await sound.run(true, this.context(), this.f)
+        this.reportAuth('AUDIO_CAPTURE', this.f.capture)
       } else if (task === 'TONE') {
         this.playback = await sound.run(false, this.context(), this.f)
       }
@@ -271,8 +281,9 @@ struct Index {
     Scroll() {
       Column({ space: 12 }) {
         Text('连测匣').fontSize(23).fontWeight(FontWeight.Bold).fontColor('#13294B').width('100%')
-        Text('0.2.6 ｜ 驻车检查与独立测试台，不发起车机投屏。').probeDetail()
+        Text('0.2.8 ｜ 网络对照与本机单曲。未接入车机投屏。').probeDetail()
         HandoffPanel()
+        LocalMediaPanel()
         this.parkedPanel()
         Column({ space: 9 }) {
           this.heading('系统与调试')

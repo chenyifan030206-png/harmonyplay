@@ -1,0 +1,33 @@
+{
+  "source_commit": "9bacd00b349ff8572b8038cb728bd14de89fcfa0",
+  "hypercar": "7cedbc82472d970ce42202c85f46a423f4e27489",
+  "tree": "4518df1bff251c25685cb07ba6592cc62effb226",
+  "source_files": 884,
+  "source_sha256": "8515c49832806a9fae793a870b4ed261883ba98787239da6cca47467687c5a3e",
+  "apk_sha256": "542a90392b1fad2115a0d3871c684b22255a3a0cb8d91fc38a09ea963595a2ac",
+  "apk_size": 77747340,
+  "version": "0.2.8.0",
+  "code": 20800,
+  "package": "io.github.harmonyplay.linkprobe.drive",
+  "abi": "arm64-v8a",
+  "min_api": 31,
+  "target_api": 34,
+  "debug_v2_cert_sha256": "5baf35b17c0dc44ee7f4f1bab54e3c01a95de9ca968443791b818a294d0d95a0",
+  "same_debug_signer_as_0271": true,
+  "zipalign_16k": true,
+  "public_ca_unchanged": true,
+  "core_sha256": "ba3bfc60881da68648a0f9af62657729f8a2fcb092a7b3c979dffc2c797e9483",
+  "entrypoints": "manifest and DEX verified; no installation",
+  "test_suites": 270,
+  "host_tests": 2828,
+  "failures": 0,
+  "errors": 0,
+  "skipped": 0,
+  "not_verified": [
+    "Android device",
+    "compatibility runtime",
+    "phone network",
+    "BMW",
+    "receiver output"
+  ]
+}

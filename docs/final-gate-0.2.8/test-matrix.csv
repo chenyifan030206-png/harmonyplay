@@ -1,0 +1,10 @@
+gate,environment,check,disposition
+G0,HOST,Android build tests package signer ABI GPL source,HOST_PASS
+G0,HOST,Huawei official assembleHap and assembleApp and native package check,BLOCKED_OFFICIAL_CLT
+G1,HOST,IPv4-only or IPv6-only missing source/route wrong interface default-only global-only unknown and late route; denied permission two Wi-Fi and cancellation,NATIVE_HOST_REGRESSION_PASS
+G1,HOST,Proof framing and report attribution and privacy,HOST_PASS_ROOT_TESTS
+G2,HOST,Actual IPv4/IPv6 local TCP with verified ACK,HOST_PASS_LOOPBACK_ONLY
+G2,BENCH_PHONE,Android IPv4 and IPv6 once each on owned Wi-Fi,NOT_RUN
+G2,BENCH_PHONE,HarmonyOS IPv4 and IPv6 once each on same owned Wi-Fi,NOT_RUN
+G3,CAR_PHONE,HarmonyOS read-only 0/2/5/10/20/40/60 sec followed by Android normal authorized session,NOT_RUN
+G3,RECEIVER_USER,Car screen local song genuine navigation cue and disconnect each verified by tester,NOT_RUN
