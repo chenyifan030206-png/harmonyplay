@@ -1,0 +1,1646 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index a7bdbe8..80987ce 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -26,7 +26,7 @@ android {
+     compileSdk = 35
+ 
+     defaultConfig {
+-        applicationId = "io.github.hypercar"
++        applicationId = "io.github.harmonyplay.linkprobe.drive"
+         // minSdk 31：静默连车机热点（cmd wifi connect-network）与 FGS connectedDevice
+         // 豁免链路在 Android 12+ 才完整；HyperOS4（Android 17/SDK 37）向下兼容。
+         minSdk = 31
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 0d4bd46..534e7a3 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -4,7 +4,6 @@
+ 
+     <!-- 网络：车机热点（无外网）+ AirPlay 推流 -->
+     <uses-permission android:name="android.permission.INTERNET" />
+-    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+     <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
+diff --git a/app/src/main/java/io/github/hypercar/carui/CarUiCaster.kt b/app/src/main/java/io/github/hypercar/carui/CarUiCaster.kt
+index 5b025a0..eb9dc59 100644
+--- a/app/src/main/java/io/github/hypercar/carui/CarUiCaster.kt
++++ b/app/src/main/java/io/github/hypercar/carui/CarUiCaster.kt
+@@ -715,7 +715,7 @@ object CarUiCaster {
+         displayId = shellId
+         encoder.setPushing(true)
+         encoder.requestSyncFrame()
+-        val component = "io.github.hypercar/" + CarHomeActivity::class.java.name
++        val component = io.github.hypercar.BuildConfig.APPLICATION_ID + "/" + CarHomeActivity::class.java.name
+         val launch = SpikeDisplay.amStartComponentOnDisplay(shellId, component, clearTask = false)
+         if (launch.contains(" → exit=0 ")) return launch
+         HyperCarRepo.log("CARUI: 首页启动失败 $launch")
+diff --git a/app/src/main/java/io/github/hypercar/carui/MusicBridge.kt b/app/src/main/java/io/github/hypercar/carui/MusicBridge.kt
+index 105e4cc..50d9b7f 100644
+--- a/app/src/main/java/io/github/hypercar/carui/MusicBridge.kt
++++ b/app/src/main/java/io/github/hypercar/carui/MusicBridge.kt
+@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+ import android.provider.Settings
+ import android.service.notification.NotificationListenerService
++import io.github.hypercar.session.ParkedCaster
+ import androidx.core.app.NotificationManagerCompat
+ import io.github.hypercar.session.HyperCarRepo
+ import io.github.hypercar.session.EngineCallbackGate
+@@ -140,7 +141,7 @@ class MusicNotificationListener : NotificationListenerService() {
+         super.onListenerConnected()
+         connected = this
+         if (shouldListen()) {
+-            MusicBridge.attach(this)
++            ensureAttached()
+             replayNavigation()
+         }
+         else pauseListening()
+@@ -148,6 +149,10 @@ class MusicNotificationListener : NotificationListenerService() {
+ 
+     override fun onNotificationPosted(notification: android.service.notification.StatusBarNotification?) {
+         if (connected !== this || !shouldListen()) return
++        if (ParkedCaster.selected()) {
++            notification?.let(ParkedCaster::posted)
++            return
++        }
+         ensureAttached()
+         notification?.let {
+             if (it.packageName == WechatCalls.PACKAGE) refreshWechatCall()
+@@ -163,6 +168,10 @@ class MusicNotificationListener : NotificationListenerService() {
+ 
+     override fun onNotificationRemoved(notification: android.service.notification.StatusBarNotification?) {
+         if (connected !== this || !shouldListen()) return
++        if (ParkedCaster.selected()) {
++            notification?.let { ParkedCaster.guidance.remove(it.key, it.postTime) }
++            return
++        }
+         ensureAttached()
+         notification?.let {
+             if (it.packageName == WechatCalls.PACKAGE) {
+@@ -180,6 +189,10 @@ class MusicNotificationListener : NotificationListenerService() {
+     }
+ 
+     private fun replayNavigation() {
++        if (ParkedCaster.selected()) {
++            runCatching { activeNotifications?.forEach(ParkedCaster::posted) }
++            return
++        }
+         runCatching { activeNotifications?.let(io.github.hypercar.navigation.AmapNavigation::activeSnapshot) }
+         runCatching { activeNotifications?.let { io.github.hypercar.navigation.GoogleNavigation.activeSnapshot(this, it) } }
+         refreshDialerCall()
+@@ -212,6 +225,10 @@ class MusicNotificationListener : NotificationListenerService() {
+     }
+ 
+     private fun ensureAttached() {
++        if (ParkedCaster.selected()) {
++            if (MusicBridge.isAttachedTo(this)) MusicBridge.detach()
++            return
++        }
+         if (!MusicBridge.isAttachedTo(this)) MusicBridge.attach(this)
+     }
+ 
+@@ -233,6 +250,7 @@ class MusicNotificationListener : NotificationListenerService() {
+     }
+ 
+     private fun disconnectNavigation() {
++        ParkedCaster.guidance.clear()
+         if (connected !== this) return
+         connected = null
+         WechatCalls.publish(null)
+@@ -298,6 +316,7 @@ class MusicNotificationListener : NotificationListenerService() {
+             HyperCarRepo.hasCurrentSession
+ 
+         private fun pauseListening() {
++            ParkedCaster.guidance.clear()
+             WechatCalls.publish(null)
+             publishDialerCall(null)
+             val listener = connected ?: return
+diff --git a/app/src/main/java/io/github/hypercar/net/BoundControlRoute.kt b/app/src/main/java/io/github/hypercar/net/BoundControlRoute.kt
+new file mode 100644
+index 0000000..9e1e114
+--- /dev/null
++++ b/app/src/main/java/io/github/hypercar/net/BoundControlRoute.kt
+@@ -0,0 +1,52 @@
++// SPDX-License-Identifier: GPL-3.0-only
++package io.github.hypercar.net
++
++import android.content.Context
++import android.net.ConnectivityManager
++import android.net.InetAddresses
++import android.net.Network
++import android.net.NetworkCapabilities
++import android.net.RouteInfo
++import android.os.Build
++import java.net.Inet4Address
++import java.net.Inet6Address
++import java.net.InetSocketAddress
++import java.net.NetworkInterface
++
++/** The only network consulted is the already authorized, bound session network. */
++internal class BoundControlRoute(context: Context, private val network: Network) {
++    private val cm = context.getSystemService(ConnectivityManager::class.java)
++
++    data class Check(val state: ControlRouteReadiness.Status, val address: InetSocketAddress? = null)
++
++    fun read(host: String, port: Int): Check {
++        if (Build.VERSION.SDK_INT < 33) return Check(ControlRouteReadiness.Status.MISSING_LINK)
++        val peer = runCatching { InetAddresses.parseNumericAddress(host.substringBefore('%')) }.getOrNull()
++            ?: return Check(ControlRouteReadiness.Status.NOT_UNICAST)
++        val scoped = host.substringAfter('%', "").let { if ('%' in host) it else null }
++        val snapshot = runCatching {
++            val manager = cm ?: return@runCatching null
++            val caps = manager.getNetworkCapabilities(network) ?: return@runCatching null
++            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
++                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return@runCatching null
++            val properties = manager.getLinkProperties(network) ?: return@runCatching null
++            val iface = properties.interfaceName?.takeIf { it.isNotBlank() } ?: return@runCatching null
++            val index = if (peer is Inet6Address) NetworkInterface.getByName(iface)?.index ?: 0 else 0
++            ControlRouteReadiness.Snapshot(iface, index, properties.linkAddresses.map { it.address }) { dst ->
++                val matching = properties.routes.filter { route ->
++                    route.`interface` == iface && route.destination.prefixLength > 0 && route.matches(dst)
++                }
++                val best = matching.maxOfOrNull { it.destination.prefixLength }
++                best != null && matching.filter { it.destination.prefixLength == best }
++                    .all { !it.hasGateway() && it.type == RouteInfo.RTN_UNICAST }
++            }
++        }.getOrNull()
++        val decision = ControlRouteReadiness.inspect(peer, scoped, snapshot)
++        if (decision != ControlRouteReadiness.Status.READY || snapshot == null) return Check(decision)
++        val target = if (peer is Inet6Address)
++            Inet6Address.getByAddress(null, peer.address, snapshot.ifIndex) else peer
++        return Check(decision, InetSocketAddress(target, port))
++    }
++
++    fun readyV4(host: String, port: Int): Boolean = read(host, port).address?.address is Inet4Address
++}
+diff --git a/app/src/main/java/io/github/hypercar/net/ControlRouteReadiness.kt b/app/src/main/java/io/github/hypercar/net/ControlRouteReadiness.kt
+new file mode 100644
+index 0000000..a2a041a
+--- /dev/null
++++ b/app/src/main/java/io/github/hypercar/net/ControlRouteReadiness.kt
+@@ -0,0 +1,34 @@
++// SPDX-License-Identifier: GPL-3.0-only
++package io.github.hypercar.net
++
++import java.net.Inet4Address
++import java.net.Inet6Address
++import java.net.InetAddress
++
++/** Conservative control-route check. These are candidates, not proof of authentication or reachability. */
++internal object ControlRouteReadiness {
++    data class Snapshot(
++        val iface: String?,
++        val ifIndex: Int,
++        val addresses: List<InetAddress>,
++        val onLink: (InetAddress) -> Boolean,
++    )
++    enum class Status { READY, MISSING_LINK, SCOPE_MISMATCH, MISSING_SOURCE, NO_ON_LINK_ROUTE, NOT_UNICAST }
++
++    fun inspect(peer: InetAddress, scope: String?, link: Snapshot?): Status {
++        if (peer.isAnyLocalAddress || peer.isLoopbackAddress || peer.isMulticastAddress)
++            return Status.NOT_UNICAST
++        if (peer !is Inet4Address && !(peer is Inet6Address && peer.isLinkLocalAddress))
++            return Status.NOT_UNICAST
++        if (link == null || link.iface.isNullOrBlank()) return Status.MISSING_LINK
++        val v6 = peer is Inet6Address
++        if (v6 && (link.ifIndex <= 0 || scope != null && scope != link.iface && scope.toIntOrNull() != link.ifIndex))
++            return Status.SCOPE_MISMATCH
++        if (link.addresses.any { it.address.contentEquals(peer.address) }) return Status.NOT_UNICAST
++        val source = if (!v6) link.addresses.any { it is Inet4Address && !it.isAnyLocalAddress && !it.isLoopbackAddress }
++        else link.addresses.any { it is Inet6Address && it.isLinkLocalAddress &&
++            (it.scopeId == 0 || it.scopeId == link.ifIndex) }
++        if (!source) return Status.MISSING_SOURCE
++        return if (link.onLink(peer)) Status.READY else Status.NO_ON_LINK_ROUTE
++    }
++}
+diff --git a/app/src/main/java/io/github/hypercar/net/SessionSocketLease.kt b/app/src/main/java/io/github/hypercar/net/SessionSocketLease.kt
+index 470d7f4..1aa0f06 100644
+--- a/app/src/main/java/io/github/hypercar/net/SessionSocketLease.kt
++++ b/app/src/main/java/io/github/hypercar/net/SessionSocketLease.kt
+@@ -2,11 +2,16 @@ package io.github.hypercar.net
+ 
+ import java.io.Closeable
+ import java.io.IOException
++import kotlinx.coroutines.channels.Channel
+ import kotlinx.coroutines.delay
++import kotlinx.coroutines.withTimeoutOrNull
+ 
+ /** Captures one session's network; cancelling it never changes another session's lease. */
+ internal class SessionSocketLease<N>(val network: N, rfcommRegistration: Long? = null) {
+     private val lock = Any()
++    private val networkChange = Channel<Unit>(Channel.CONFLATED)
++    fun signalNetworkChange() { networkChange.trySend(Unit) }
++    suspend fun awaitNetworkChangeOrPoll() { withTimeoutOrNull(400L) { networkChange.receiveCatching() } }
+     @Volatile private var active = true
+     val isActive: Boolean get() = active && rfcommTargetCurrent
+     @Volatile private var transportEnded = false
+@@ -70,7 +75,7 @@ internal class SessionSocketLease<N>(val network: N, rfcommRegistration: Long? =
+         }
+     }
+ 
+-    fun invalidate() = synchronized(lock) { active = false }
++    fun invalidate() = synchronized(lock) { active = false; signalNetworkChange() }
+ 
+     private fun checkActive() {
+         if (!isActive) throw IOException("session socket lease closed")
+diff --git a/app/src/main/java/io/github/hypercar/session/AirplayEndpointConnector.kt b/app/src/main/java/io/github/hypercar/session/AirplayEndpointConnector.kt
+index a0390d5..58f0246 100644
+--- a/app/src/main/java/io/github/hypercar/session/AirplayEndpointConnector.kt
++++ b/app/src/main/java/io/github/hypercar/session/AirplayEndpointConnector.kt
+@@ -65,6 +65,7 @@ internal suspend fun <P, T> handOffControlSocket(
+ }
+ 
+ internal open class AirplayEndpointChanged : CancellationException()
++internal class ScopedControlRoutePending : java.io.IOException()
+ 
+ internal class AirplayPortChanged(val route: AirplayTarget) : AirplayEndpointChanged()
+ 
+@@ -153,8 +154,9 @@ internal class AirplayEndpointHints(private val defaultPort: Int = 7000) {
+         advertised[EndpointScope.addressKey(target.host) ?: target.host] = target
+         return target
+     }
+-    fun invited(host: String): AirplayTarget = advertised[EndpointScope.addressKey(host) ?: host]
+-        ?.takeIf { it.sourceIsCurrent } ?: AirplayTarget(host, defaultPort)
++    fun advertisedFor(host: String): AirplayTarget? = advertised[EndpointScope.addressKey(host) ?: host]
++        ?.takeIf { it.sourceIsCurrent }
++    fun invited(host: String): AirplayTarget = advertisedFor(host) ?: AirplayTarget(host, defaultPort)
+ }
+ 
+ // The inbox is FIFO. A cache probe must leave its latest 0x4301 override for
+@@ -175,6 +177,7 @@ internal class AirplayEndpointConnector<T>(
+     private val pause: suspend () -> Unit,
+     private val networkHandle: Long? = null,
+     private val allowTarget: (AirplayTarget) -> Boolean = { true },
++    private val routeReady: (AirplayTarget) -> Boolean = { true },
+ ) {
+     data class Connected<T>(val target: AirplayTarget, val socket: T)
+ 
+@@ -189,8 +192,8 @@ internal class AirplayEndpointConnector<T>(
+     /** A verified discovery route gets one dial before control returns to the invitation loop. */
+     suspend fun connectOnce(target: AirplayTarget): Connected<T>? {
+         checkCurrent()
+-        if (availableTargets(listOf(target)).isEmpty()) return null
+-        val socket = open(target) ?: return null
++        if (availableTargets(listOf(target)).isEmpty() || !routeReady(target)) return null
++        val socket = try { open(target) } catch (_: ScopedControlRoutePending) { return null } ?: return null
+         var accepted = false
+         try {
+             checkCurrent()
+@@ -207,7 +210,6 @@ internal class AirplayEndpointConnector<T>(
+         var candidates = availableTargets(initial)
+         var discovered = emptyList<AirplayTarget>()
+         var nextDiscoveryAt = now()
+-        var attempted = false
+         val invalidated = mutableSetOf<AirplayTarget>()
+         // A live activation owns its own invitation, validation and dial window. Only
+         // reuse a cache dial if it already connected to the route just confirmed.
+@@ -226,15 +228,18 @@ internal class AirplayEndpointConnector<T>(
+         }
+         retry@ while (candidates.isNotEmpty()) {
+             checkCurrent()
+-            if (attempted && now() >= deadline) return null
++            if (now() >= deadline) return null
+             val fresh = freshTargets() ?: return null
+             if (fresh.isNotEmpty()) candidates = fresh
+             for (target in candidates) {
+                 checkCurrent()
+-                if (!target.sourceIsCurrent || !allowTarget(target)) continue
+-                if (attempted && now() >= deadline) return null
+-                attempted = true
+-                val socket = open(target)
++                if (!target.sourceIsCurrent || (networkHandle != null && !target.allowsNetwork(networkHandle)) ||
++                    !allowTarget(target) || !routeReady(target)) continue
++                if (now() >= deadline) return null
++                val socket = try { open(target) } catch (_: ScopedControlRoutePending) {
++                    // The live route changed after the initial check. Do not invalidate peer evidence.
++                    continue
++                }
+                 if (socket != null) {
+                     var accepted = false
+                     try {
+diff --git a/app/src/main/java/io/github/hypercar/session/ConnectionDiagnostics.kt b/app/src/main/java/io/github/hypercar/session/ConnectionDiagnostics.kt
+index 881e5a1..a90bec4 100644
+--- a/app/src/main/java/io/github/hypercar/session/ConnectionDiagnostics.kt
++++ b/app/src/main/java/io/github/hypercar/session/ConnectionDiagnostics.kt
+@@ -403,6 +403,9 @@ class ConnectionDiagnostics(private val clockMillis: () -> Long) {
+         a.endedUptime = endedUptime
+     }
+ 
++    @Synchronized internal fun stagesFor(id: Long): List<String> =
++        history.lastOrNull { it.id == id }?.reached?.keys?.map { it.name }.orEmpty()
++
+     @Synchronized fun report(): List<String> = history.map { a ->
+         val elapsed = ((a.ended ?: clockMillis()) - a.started).coerceAtLeast(0)
+         val milestones = a.reached.entries.joinToString(",") { (stage, ms) -> "$stage@${ms}ms" }
+diff --git a/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt b/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt
+index fbc8426..8585c94 100644
+--- a/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt
++++ b/app/src/main/java/io/github/hypercar/session/HyperCarRepo.kt
+@@ -49,6 +49,9 @@ import io.github.hypercar.iap2.Iap2EndpointUpdate
+ import io.github.hypercar.iap2.RfcommClose
+ import io.github.hypercar.iap2.Iap2WifiCredentialHistory
+ import io.github.hypercar.net.BluetoothMac
++import io.github.hypercar.net.BoundControlRoute
++import io.github.hypercar.net.ControlRouteReadiness
++import io.github.hypercar.net.EndpointScope
+ import io.github.hypercar.net.AirplayServiceProbe
+ import io.github.hypercar.net.CarPlayCtrlAdvertiser
+ import io.github.hypercar.net.CarWifiApMemory
+@@ -220,6 +223,17 @@ object HyperCarRepo {
+     private val videoCapabilityGeneration = java.util.concurrent.atomic.AtomicLong()
+     private val engineCallbacks = EngineCallbackGate()
+     internal val projectionOwner = engineCallbacks.projectionOwner
++    internal fun parkedReport(): String {
++        val id = connectionAttemptId
++        return ParkedCaster.report.text(id, connectionDiagnostics.stagesFor(id))
++    }
++    internal fun offerParkedPcm(owner: Long, data: ShortArray, rate: Int, channels: Int): Boolean =
++        engineCallbacks.notifyMediaPlayback(owner) {
++            if (sessionCarSource != ParkedPolicy.SOURCE || projectionOwner.value != owner || !sessionLive.get() || !streaming)
++                return@notifyMediaPlayback false
++            RustCoreBridge.nativePushAudioPcm(data, rate, channels, System.nanoTime())
++            true
++        }
+     internal fun requestPlaybackAudio(owner: Long) = engineCallbacks.requestPlayback(owner) {
+         sessionLive.get() && RustCoreBridge.nativeRequestAudioOwnership()
+     }
+@@ -494,6 +508,10 @@ object HyperCarRepo {
+                     }
+                     override fun onReceiverAudioTake(taken: Boolean) {
+                         val ticket = engineCallbacks.receiverAudioTake(callbackOwner, taken) ?: return
++                        if (sessionCarSource == ParkedPolicy.SOURCE) {
++                            if (taken) ParkedCaster.pick(callbackOwner, null)
++                            return
++                        }
+                         appContext()?.let { context ->
+                             MusicBridge.onReceiverAudioTake(context, ticket) {
+                                 sessionLive.get() && connectionAttemptId == attempt &&
+@@ -734,7 +752,7 @@ object HyperCarRepo {
+         io.github.hypercar.autowake.AutomaticConnectionResume.remaining(it)
+     } ?: 0L
+     private val standbyEnabled: Boolean get() = SettingsStore.autoConnect && !SettingsStore.standbyPaused
+-    val automaticConnectionAllowed: Boolean get() = SettingsStore.projectionTarget == ProjectionTarget.CarPlay &&
++    val automaticConnectionAllowed: Boolean get() = SettingsStore.carSource != ParkedPolicy.SOURCE && SettingsStore.projectionTarget == ProjectionTarget.CarPlay &&
+         automaticPauseRemaining == 0L && standbyEnabled
+ 
+     private fun scheduleAutomaticResume(context: Context) {
+@@ -1500,6 +1518,13 @@ object HyperCarRepo {
+         }
+         val selection = connectionProfile() ?: return
+         val profile = checkNotNull(selection.profile)
++        if (SettingsStore.carSource == ParkedPolicy.SOURCE) {
++            if (!manual) return
++            if (SettingsStore.targetCarMac.isNullOrBlank()) {
++                push(link = LinkState.Failed(context.getString(io.github.hypercar.R.string.lp_target)))
++                return
++            }
++        }
+         val knownWifiReceiver = if (source == "known-wifi")
+             PairingEvidence.receiverKey(wakePeer)?.let { "${profile.id}:$it" } else null
+         val extraWifiWake = if (source == "known-wifi") {
+@@ -1541,7 +1566,7 @@ object HyperCarRepo {
+         sessionSelfCallAudio = CarLifeSourcePolicy.allowsSelfCallAudio(sessionCarSource, SettingsStore.selfCallAudio, ShizukuTools.isReady)
+         sessionCallAudioEnabled = sessionSelfCallAudio ||
+             CarLifeSourcePolicy.allowsCallAudio(sessionCarSource, SettingsStore.systemCarLifeCallAudio, ShizukuTools.isReady)
+-        hudSessionEnabled = true
++        hudSessionEnabled = sessionCarSource != ParkedPolicy.SOURCE
+         io.github.hypercar.navigation.NavigationSources.clear()
+         sessionIdentity = null
+         sessionPhoneIdentity = null
+@@ -1558,6 +1583,8 @@ object HyperCarRepo {
+             "${profile.id} remote=${selection.remote} " +
+                 "activation=${profile.requireAirplayActivation} outbound=${profile.allowOutboundIap2} " +
+                 "profileGuard=${profile.dropProfilesBeforeIap2}", SystemClock.uptimeMillis(), aclWake))
++        ParkedCaster.report.start(connectionAttemptId, profile.id)
++        ParkedCaster.guidance.clear()
+         t113Reconnect.begin(profile.id, manual, connectionAttemptId, SystemClock.elapsedRealtime())
+         hcp3AudioHandoff = if (profile.preserveAudioAfterRfcomm) {
+             projectionTargetEpoch.captureRfcommSelection(::sessionTargetCar)?.let { car ->
+@@ -3072,6 +3099,8 @@ object HyperCarRepo {
+             }
+             override fun onLinkPropertiesChanged(network: Network, properties: android.net.LinkProperties) {
+                 if (network != expected || sessionNetworkMonitor !== this) return
++                if (boundNetwork == network && wifiLosses === losses)
++                    sessionSockets?.takeIf { it.network == network }?.signalNetworkChange()
+                 ctrlAdvertiser?.let { advertiser ->
+                     synchronized(advertiser) {
+                         if (sessionNetworkMonitor === this && boundNetwork == network && ctrlAdvertiser === advertiser)
+@@ -4328,10 +4357,20 @@ object HyperCarRepo {
+                         null
+                     }
+                     val apHost = mdnsEndpoint?.host ?: host
++                    // In this source the receiver must supply the service port. Never probe a list
++                    // of fallback ports when an authorized invitation/service is still outstanding.
++                    if (sessionCarSource == ParkedPolicy.SOURCE && mdnsEndpoint == null && !haveEndpoint) {
++                        ParkedCaster.report.note(diagnosticId, ParkedReport.Event.WAITING_EXPLICIT_ENDPOINT)
++                        waitForInvitation("等待本轮车机明确的服务地址和端口")
++                        continue@activation
++                    }
+                     val candidatePorts = if (mdnsEndpoint != null) {
+                         listOf(mdnsEndpoint.port)
+                     } else if (haveEndpoint) {
+-                        listOfNotNull(endpoint.airPlayPort, candidate.fallbackPort).distinct()
++                        if (sessionCarSource == ParkedPolicy.SOURCE ||
++                            ParkedPolicy.guarded(android.os.Build.VERSION.SDK_INT, headUnit.id, endpoint.ipAddresses))
++                            listOf(endpoint.airPlayPort)
++                        else listOfNotNull(endpoint.airPlayPort, candidate.fallbackPort).distinct()
+                     } else {
+                         headUnit.fallbackAirplayPorts.distinct().ifEmpty { listOf(7000) }
+                     }
+@@ -6836,6 +6875,17 @@ object HyperCarRepo {
+             initial.distinctBy { it.host }.forEach(hints::advertised)
+         }
+         var tries = 0
++        val requireScopedRoute = ParkedPolicy.guarded(android.os.Build.VERSION.SDK_INT, profile, initial.map { it.host })
++        val route = if (requireScopedRoute) BoundControlRoute(context, sockets.network) else null
++        val lastRouteState = mutableMapOf<AirplayTarget, ControlRouteReadiness.Status>()
++        val dialDeadline = SystemClock.elapsedRealtime() + AIRPLAY_CONNECT_WINDOW_MILLIS
++        fun scopedAddress(target: AirplayTarget): InetSocketAddress? {
++            val check = route?.read(target.host, target.port) ?: return null
++            ParkedCaster.report.route(attempt, EndpointScope.isLinkLocal(target.host), check.state)
++            if (lastRouteState.put(target, check.state) != check.state)
++                log("SCOPED-CONTROL-ROUTE: state=${check.state} family=${if (EndpointScope.isLinkLocal(target.host)) "V6_LL" else "V4"}")
++            return check.address
++        }
+         val connector = AirplayEndpointConnector(
+             current = {
+                 val current = connectionAttemptId == attempt && sessionLive.get() &&
+@@ -6848,8 +6898,14 @@ object HyperCarRepo {
+             now = { SystemClock.elapsedRealtime() },
+             open = { target: AirplayTarget ->
+                 tries++
+-                openControlFd(context, sockets, target.host, target.port,
+-                    if (tries == 1) CONTROL_CONNECT_TIMEOUT_MILLIS.toInt() else AIRPLAY_CONNECT_RETRY_TIMEOUT_MILLIS.toInt()) {
++                val ordinaryTimeout = if (tries == 1) CONTROL_CONNECT_TIMEOUT_MILLIS.toInt() else AIRPLAY_CONNECT_RETRY_TIMEOUT_MILLIS.toInt()
++                val budget = if (route == null) ordinaryTimeout else
++                    (dialDeadline - SystemClock.elapsedRealtime()).coerceAtMost(ordinaryTimeout.toLong()).toInt()
++                if (budget <= 0) throw ScopedControlRoutePending()
++                openControlFd(context, sockets, target.host, target.port, budget,
++                    scopedTarget = if (route == null) null else {
++                        { scopedAddress(target) ?: throw ScopedControlRoutePending() }
++                    }) {
+                     checkBeforeDial()
+                     if (checkDiscoveryRoute != null) {
+                         checkDiscoveryRoute(target)
+@@ -6867,9 +6923,16 @@ object HyperCarRepo {
+                 val report = lateAirplayEndpoint.reportForAirplayDial(fromCache)
+                 val late = lateAirplayTarget(context, sockets.network, report, next?.host, preferredRoute = connectedCache)
+                     ?.takeUnless { skipAttemptedPort(it) { next } }
+-                val newInvite = if (invitation == null) next?.let { hints.invitation(it, it.host) } else null
++                val newInvite = if (invitation != null) null else next?.let {
++                    if (route == null) hints.invitation(it, it.host) else
++                        hints.advertisedFor(it.host)?.takeIf { hinted -> hinted.allowsNetwork(sockets.network.networkHandle) }
++                            ?.let { hints.invitation(it, it.host) }
++                }
+                 when {
+-                    late != null -> { log("ENDPOINT: 本轮 iAP2 更新 → $late"); listOf(hints.advertised(late)) }
++                    late != null && (route == null || late.sourceGeneration != null || late.verifiedNetworkHandle != null) -> {
++                        log("ENDPOINT: 本轮 iAP2 更新 → $late")
++                        listOf(hints.advertised(late))
++                    }
+                     newInvite != null -> {
+                         val target = newInvite
+                         log("ENDPOINT: 新 ctrl 邀请 → $target（同地址保留明确端口）")
+@@ -6885,30 +6948,46 @@ object HyperCarRepo {
+                 val invitedHost = usableCtrlInvitation(advertiser, invitation)?.host
+                 val identity = io.github.hypercar.iap2.Iap2Peer.softwareIdentityFor(coordinator?.activePeerAddress ?: peer)
+                 log("ENDPOINT: 旧目标暂不可用，在网络 #${sockets.network} 重新查询 _airplay._tcp（最多 ${timeout}ms）")
+-                val fresh = AirplayServiceProbe(context, ::log).browse(sockets.network, timeout, strictNetwork = true) { endpoint ->
+-                    (invitedHost == null || endpoint.addresses.any { address ->
++                val fresh = AirplayServiceProbe(context, ::log).browse(sockets.network, timeout, strictNetwork = true,
++                    continueQuery = { sockets.isActive && sockets.network == boundNetwork }) { endpoint ->
++                    val matched = when {
++                        route == null -> true
++                        invitedHost != null -> endpoint.addresses.any { EndpointScope.sameAddressOnNetwork(it, invitedHost) }
++                        else -> ParkedPolicy.alternate(initial, endpoint.addresses, endpoint.directResponder,
++                            endpoint.port, sockets.network.networkHandle, route::readyV4) != null
++                    }
++                    matched && (invitedHost == null || endpoint.addresses.any { address ->
+                         io.github.hypercar.net.EndpointScope.sameAddressOnNetwork(address, invitedHost)
+                     }) &&
+                         io.github.hypercar.headunit.ReceiverCompatibility.matchesAirplayService(profile, identity, endpoint.instance, endpoint.model)
+                 }
+                 if (fresh != null) {
+                     log("ENDPOINT: 重新发现 → ${fresh.host}:${fresh.port}（${fresh.instance}）")
+-                    val addresses = if (invitedHost == null) fresh.addresses else listOf(invitedHost)
++                    val addresses = when {
++                        invitedHost != null -> listOf(invitedHost)
++                        route != null -> listOfNotNull(ParkedPolicy.alternate(initial, fresh.addresses,
++                            fresh.directResponder, fresh.port, sockets.network.networkHandle, route::readyV4))
++                        else -> fresh.addresses
++                    }
+                     addresses.map { hints.advertised(AirplayTarget(it, fresh.port, sockets.network.networkHandle)) }
+                 } else {
+                     log("ENDPOINT: 无新服务，保留 ctrl 广播与 iAP2，限时等待新端点/服务启动")
+                     emptyList()
+                 }
+             },
+-            pause = { delay(400) },
++            pause = { if (route == null) delay(400) else sockets.awaitNetworkChangeOrPoll() },
+             networkHandle = sockets.network.networkHandle,
++            routeReady = { target -> route == null || scopedAddress(target) != null },
+             allowTarget = { target -> singleDiscoveryDial ||
+                 !skipAttemptedPort(target) { usableCtrlInvitation(advertiser, invitation) } },
+         )
+         if (singleDiscoveryDial) return connector.connectOnce(initial.single())
+         val recoveryRoute = lateAirplayTarget(context, sockets.network, retainedAirplayAddress(),
+             usableCtrlInvitation(advertiser, invitation)?.host)
+-        return connector.connect(listOfNotNull(recoveryRoute) + initial, AIRPLAY_CONNECT_WINDOW_MILLIS, fromCache)
++        val fallback = recoveryRoute?.takeIf {
++            route == null || it.sourceGeneration != null || it.verifiedNetworkHandle != null
++        }
++        return connector.connect(listOfNotNull(fallback) + initial, AIRPLAY_CONNECT_WINDOW_MILLIS, fromCache)
+     }
+ 
+     /** 本轮控制连接与后续媒体连接共用固定 Network，不轮询其他 Wi-Fi/默认网络。 */
+@@ -6918,6 +6997,7 @@ object HyperCarRepo {
+         host: String,
+         port: Int,
+         timeoutMillis: Int = CONTROL_CONNECT_TIMEOUT_MILLIS.toInt(),
++        scopedTarget: (() -> InetSocketAddress)? = null,
+         beforeConnect: () -> Unit = {},
+     ): Int? {
+         var acquiredFd: Int? = null
+@@ -6925,10 +7005,12 @@ object HyperCarRepo {
+             return withContext(Dispatchers.IO) {
+                 val startedAt = SystemClock.elapsedRealtime()
+                 try {
+-                    val fd = openTcpFd(sockets, host, port, timeoutMillis, beforeConnect)
++                    val fd = openTcpFd(sockets, host, port, timeoutMillis, scopedTarget = scopedTarget, beforeConnect = beforeConnect)
+                     acquiredFd = fd
+                     log("NET +${stageMs()}ms ✓ $host:$port 已连通（固定网络 #${sockets.network}，耗时 ${SystemClock.elapsedRealtime()-startedAt}ms，fd=$fd）")
+                     fd
++                } catch (pending: ScopedControlRoutePending) {
++                    throw pending
+                 } catch (cancelled: CancellationException) {
+                     throw cancelled
+                 } catch (error: Exception) {
+@@ -7052,21 +7134,25 @@ object HyperCarRepo {
+     @Volatile private var sessionSockets: SessionSocketLease<Network>? = null
+ 
+     private fun openTcpFd(sockets: SessionSocketLease<Network>, host: String, port: Int, timeout: Int,
+-        beforeConnect: () -> Unit = {}): Int =
+-        sockets.open(
++        scopedTarget: (() -> InetSocketAddress)? = null,
++        beforeConnect: () -> Unit = {}): Int {
++        scopedTarget?.invoke() // Do not create a socket for a route already known to be unavailable.
++        return sockets.open(
+             create = { Socket() },
+             bind = { network, socket -> network.bindSocket(socket) },
+             connect = {
+                 it.tcpNoDelay = true
+-                val target = resolveEndpoint(host, port, sockets.network)
++                val resolved = if (scopedTarget == null) resolveEndpoint(host, port, sockets.network) else null
+                 beforeConnect()
+-                it.connect(target, timeout.coerceAtLeast(1_000))
++                val target = resolved ?: checkNotNull(scopedTarget).invoke()
++                it.connect(target, timeout.coerceAtLeast(if (scopedTarget == null) 1_000 else 1))
+             },
+             handoff = { socket ->
+                 val fd = ParcelFileDescriptor.fromSocket(socket).detachFd()
+                 fd
+             },
+         )
++    }
+ 
+     private fun pairingRecoveryAllowed(
+         recovery: ReceiverKeyRecovery, receiver: String, current: CarPlayEndpoint, network: Network,
+@@ -7158,11 +7244,16 @@ object HyperCarRepo {
+         @Synchronized override fun onPipeline(json: String) {
+             val next = io.github.hypercar.core.PipelineDiagnostics.parse(json) ?: return
+             if (!sessionLive.get() || proactiveActivation.get()?.rejected == true) return
++            if (sessionCarSource == ParkedPolicy.SOURCE && next.active && next.audioReady && next.signalPackets > 0 &&
++                next.generation > closedPipelineGeneration.get() && next.canReplace(_snapshots.value.pipeline))
++                ParkedCaster.report.note(connectionAttemptId, ParkedReport.Event.AUDIO_SIGNAL_PACKET)
+             if (next.writtenFrames > 0 && next.videoChannelReady && next.recordAccepted &&
+                 next.videoStream == "READY" && next.generation > closedPipelineGeneration.get() &&
+                 next.generation >= _snapshots.value.pipeline.generation) {
+                 reconnectBudget.videoReady(retryReceiver(), SystemClock.elapsedRealtime())
+                 connectionDiagnostics.mark(connectionAttemptId, ConnectionDiagnostics.Stage.FIRST_VIDEO_FRAME)
++                if (sessionCarSource == ParkedPolicy.SOURCE)
++                    ParkedCaster.report.note(connectionAttemptId, ParkedReport.Event.VIDEO_WRITTEN)
+                 fallbackToRemember?.let { identity ->
+                     fallbackToRemember = null
+                     if (SettingsStore.savedPhoneMac.remember(identity.settingsRevision, identity.address, identity.source))
+@@ -7291,6 +7382,14 @@ object HyperCarRepo {
+                         sessionHadLink = true
+                         sessionReceiverMac ?: iap2?.activePeerAddress ?: aclCarMac ?: SettingsStore.targetCarMac
+                     }
++                    if (sessionCarSource == ParkedPolicy.SOURCE &&
++                        !ParkedPolicy.matches(SettingsStore.targetCarMac, sessionReceiverMac, iap2?.activePeerAddress)) {
++                        val rejectedId = connectionAttemptId
++                        ParkedCaster.report.note(rejectedId, ParkedReport.Event.TARGET_UNVERIFIED)
++                        val message = appContext()?.getString(io.github.hypercar.R.string.lp_mismatch) ?: "TARGET_UNVERIFIED"
++                        fail(message, expectedAttempt = rejectedId, allowReconnect = false, expectedEngine = callbackOwner)
++                        return
++                    }
+                     activation?.connected()
+                     engineCallbacks.setProjection(callbackOwner, true)
+                     sessionIdentity?.let { ensurePairingIdentity(it) }
+@@ -7301,7 +7400,8 @@ object HyperCarRepo {
+                     }
+                     connectionDiagnostics.mark(diagnosticId, ConnectionDiagnostics.Stage.CONTROL_READY)
+                     connectionDiagnostics.report().lastOrNull()?.let { log(it) }
+-                    MusicBridge.onCarConnected(callbackOwner, diagnosticId, sessionCarSource)
++                    if (sessionCarSource != ParkedPolicy.SOURCE)
++                        MusicBridge.onCarConnected(callbackOwner, diagnosticId, sessionCarSource)
+                     streaming = true
+                     val receiverName = knownReceiverName(
+                         mac, SettingsStore.targetCarMac, SettingsStore.targetCarName,
+@@ -7381,7 +7481,28 @@ object HyperCarRepo {
+                     if (ctx != null && carLifeLinkTripAllowed) {
+                         io.github.hypercar.navigation.AmapLinkProbe.start(ctx)
+                     }
+-                    if (ctx != null && !sessionCarLifeMode) {
++                    if (ctx != null && sessionCarSource == ParkedPolicy.SOURCE) {
++                        sessionUiJob?.cancel()
++                        sessionUiJob = scope.launch {
++                            fun current() = sessionLive.get() && streaming && connectionAttemptId == diagnosticId &&
++                                engineCallbacks.isCurrent(callbackOwner) && projectionOwner.value == callbackOwner &&
++                                sessionCarSource == ParkedPolicy.SOURCE &&
++                                ParkedPolicy.matches(SettingsStore.targetCarMac, sessionReceiverMac, iap2?.activePeerAddress)
++                            if (!current()) return@launch
++                            try {
++                                ParkedCaster.run(ctx.applicationContext, diagnosticId, callbackOwner, ::current) {
++                                    connectionDiagnostics.mark(diagnosticId, ConnectionDiagnostics.Stage.UI_STARTED)
++                                }
++                            } catch (stop: kotlinx.coroutines.CancellationException) { throw stop }
++                            catch (_: Exception) {
++                                if (current()) {
++                                    ParkedCaster.report.note(diagnosticId, ParkedReport.Event.DISPLAY_UNAVAILABLE)
++                                    fail(ctx.getString(io.github.hypercar.R.string.lp_unavailable),
++                                        expectedAttempt = diagnosticId, allowReconnect = false, expectedEngine = callbackOwner)
++                                }
++                            }
++                        }
++                    } else if (ctx != null && !sessionCarLifeMode) {
+                         sessionUiJob?.cancel()
+                         sessionUiJob = scope.launch {
+                             fun current() = sessionLive.get() && streaming && connectionAttemptId == diagnosticId &&
+@@ -7467,7 +7588,8 @@ object HyperCarRepo {
+         }
+ 
+         override fun onForceKeyFrame() {
+-            io.github.hypercar.carui.CarUiCaster.requestKeyFrame()
++            if (sessionCarSource == ParkedPolicy.SOURCE) ParkedCaster.syncFrame()
++            else io.github.hypercar.carui.CarUiCaster.requestKeyFrame()
+         }
+ 
+         override fun onViewAreaChoices(revision: Long, uuid: String, targets: IntArray) {
+@@ -7496,12 +7618,14 @@ object HyperCarRepo {
+         }
+ 
+         override fun onReceiverUi(kind: String, payload: String) {
++            if (sessionCarSource == ParkedPolicy.SOURCE) return
+             io.github.hypercar.carui.CarReceiverUi.handle(kind, payload, externalSource = sessionCarLifeMode)
+         }
+ 
+         override fun onMediaKey(usage: Int) = prepareMediaKey(usage).invoke()
+ 
+         override fun prepareMediaKey(usage: Int): () -> Unit {
++            if (sessionCarSource == ParkedPolicy.SOURCE) return {}
+             val attempt = connectionAttemptId
+             val engine = RustCoreBridge.nativeVoiceKeyToken()
+             val context = appContext()
+@@ -7535,6 +7659,7 @@ object HyperCarRepo {
+         }
+ 
+         override fun onMicrophonePcm(owner: Long, token: Long, pcm: ByteArray, rate: Int, end: Boolean) {
++            if (sessionCarSource == ParkedPolicy.SOURCE) return
+             val attempt = connectionAttemptId
+             appContext()?.let { context ->
+                 io.github.hypercar.carui.CarSpeechValidation.receive(context, token, pcm, rate, end) {
+@@ -7544,6 +7669,7 @@ object HyperCarRepo {
+         }
+ 
+         override fun onVoiceAssistant() {
++            if (sessionCarSource == ParkedPolicy.SOURCE) return
+             val attempt = connectionAttemptId
+             if (sessionLive.get()) io.github.hypercar.carui.CarVoiceAssistant.wake {
+                 sessionLive.get() && connectionAttemptId == attempt
+diff --git a/app/src/main/java/io/github/hypercar/session/ParkedAudio.kt b/app/src/main/java/io/github/hypercar/session/ParkedAudio.kt
+new file mode 100644
+index 0000000..c4c65fa
+--- /dev/null
++++ b/app/src/main/java/io/github/hypercar/session/ParkedAudio.kt
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// LinkProbe experimental changes, 2026-12-16
++package io.github.hypercar.session
++
++import android.content.Context
++import android.media.AudioFormat
++import android.media.MediaCodec
++import android.media.MediaExtractor
++import android.media.MediaFormat
++import android.net.Uri
++import java.nio.ByteOrder
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.ensureActive
++
++/** A user-picked document only. No shell, microphone, system playback capture or file enumeration. */
++internal object ParkedAudio {
++    suspend fun play(context: Context, uri: Uri, offer: (ShortArray, Int, Int) -> Boolean) {
++        require(uri.scheme == "content")
++        val extractor = MediaExtractor()
++        try {
++            extractor.setDataSource(context, uri, null)
++            val track = (0 until extractor.trackCount).first { i ->
++                extractor.getTrackFormat(i).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
++            }
++            extractor.selectTrack(track)
++            val input = extractor.getTrackFormat(track)
++            val decoder = MediaCodec.createDecoderByType(checkNotNull(input.getString(MediaFormat.KEY_MIME)))
++            try {
++                decoder.configure(input, null, null, 0)
++                decoder.start()
++                val info = MediaCodec.BufferInfo()
++                var eof = false
++                var frames = 0L
++                var clock = 0L
++                var sampleRate = 0
++                var lastProgress = System.nanoTime()
++                while (true) {
++                    currentCoroutineContext().ensureActive()
++                    check(System.nanoTime() - lastProgress < 8_000_000_000L)
++                    if (!eof) {
++                        val index = decoder.dequeueInputBuffer(10_000)
++                        if (index >= 0) {
++                            val data = checkNotNull(decoder.getInputBuffer(index))
++                            data.clear()
++                            check(extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0 ||
++                                extractor.sampleTrackIndex < 0)
++                            val count = extractor.readSampleData(data, 0)
++                            eof = count < 0
++                            if (eof) decoder.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
++                            else {
++                                decoder.queueInputBuffer(index, 0, count, extractor.sampleTime, 0)
++                                extractor.advance()
++                            }
++                        }
++                    }
++                    val index = decoder.dequeueOutputBuffer(info, 10_000)
++                    if (index < 0) continue
++                    try {
++                        if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
++                            val fmt = decoder.getOutputFormat(index)
++                            val rate = fmt.getInteger(MediaFormat.KEY_SAMPLE_RATE)
++                            val channels = fmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
++                            require(rate in 8000..96000 && channels in 1..2 && info.size % (channels * 2) == 0)
++                            require(!fmt.containsKey(MediaFormat.KEY_PCM_ENCODING) ||
++                                fmt.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_16BIT)
++                            val bytes = checkNotNull(decoder.getOutputBuffer(index))
++                            bytes.position(info.offset)
++                            bytes.limit(info.offset + info.size)
++                            val samples = bytes.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
++                            if (sampleRate != rate) { clock = System.nanoTime(); sampleRate = rate; frames = 0 }
++                            while (samples.hasRemaining()) {
++                                currentCoroutineContext().ensureActive()
++                                val waitNs = clock + frames * 1_000_000_000L / rate - System.nanoTime()
++                                if (waitNs > 0) delay(waitNs / 1_000_000)
++                                if (waitNs < -100_000_000) { clock = System.nanoTime(); frames = 0 }
++                                val chunk = ShortArray(minOf(samples.remaining(), (rate / 50) * channels))
++                                samples.get(chunk)
++                                if (!offer(chunk, rate, channels)) return
++                                frames += chunk.size / channels
++                                lastProgress = System.nanoTime()
++                            }
++                        }
++                    } finally { decoder.releaseOutputBuffer(index, false) }
++                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
++                        check(frames > 0)
++                        return
++                    }
++                }
++            } finally { runCatching { decoder.stop() }; decoder.release() }
++        } finally { extractor.release() }
++    }
++}
+diff --git a/app/src/main/java/io/github/hypercar/session/ParkedCaster.kt b/app/src/main/java/io/github/hypercar/session/ParkedCaster.kt
+new file mode 100644
+index 0000000..15bfaae
+--- /dev/null
++++ b/app/src/main/java/io/github/hypercar/session/ParkedCaster.kt
+@@ -0,0 +1,192 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// LinkProbe experimental changes, 2026-12-16
++package io.github.hypercar.session
++
++import android.app.Notification
++import android.app.Presentation
++import android.content.Context
++import android.graphics.Canvas
++import android.graphics.Paint
++import android.hardware.display.DisplayManager
++import android.hardware.display.VirtualDisplay
++import android.net.Uri
++import android.service.notification.StatusBarNotification
++import android.text.TextPaint
++import android.text.TextUtils
++import android.view.Display
++import android.view.View
++import io.github.hypercar.R
++import io.github.hypercar.carui.CarDisplayLayout
++import io.github.hypercar.core.MainScreenFirstFrame
++import io.github.hypercar.core.RustCoreBridge
++import io.github.hypercar.settings.SettingsStore
++import io.github.hypercar.settings.VideoCodec
++import io.github.hypercar.settings.VideoHardwareCapabilities
++import io.github.hypercar.spike.SpikeCaster
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.NonCancellable
++import kotlinx.coroutines.coroutineScope
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.ensureActive
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.collectLatest
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import java.util.concurrent.atomic.AtomicReference
++
++/** New fourth, read-only source. Runs only after HyperCar accepts this session's RECORD. */
++internal object ParkedCaster {
++    val report = ParkedReport()
++    val guidance = ParkedGuidance()
++    private class Selection(val uri: Uri)
++    private class Lease(val owner: Long, val attempt: Long, val caster: SpikeCaster, val current: () -> Boolean) {
++        val selection = MutableStateFlow<Selection?>(null)
++        @Volatile var audioText = R.string.lp_idle
++    }
++    private val active = AtomicReference<Lease?>()
++    val ready = MutableStateFlow<Long?>(null)
++
++    fun selected() = SettingsStore.carSource == ParkedPolicy.SOURCE
++    fun posted(sbn: StatusBarNotification) {
++        if (active.get()?.current?.invoke() != true) return
++        val n = sbn.notification
++        guidance.update(sbn.packageName, sbn.key, sbn.postTime, System.currentTimeMillis(),
++            sbn.isOngoing && n.category == Notification.CATEGORY_NAVIGATION &&
++            n.flags and Notification.FLAG_GROUP_SUMMARY == 0) {
++            listOf(Notification.EXTRA_TITLE, Notification.EXTRA_TEXT, Notification.EXTRA_BIG_TEXT,
++                Notification.EXTRA_SUB_TEXT).mapNotNull { n.extras.getCharSequence(it)?.toString() } +
++                n.extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES).orEmpty().take(4).map { it.toString() }
++        }
++    }
++    fun pick(owner: Long, uri: Uri?) {
++        val lease = active.get()?.takeIf { it.owner == owner && it.current() } ?: return
++        if (uri != null && uri.scheme != "content") return
++        lease.selection.value = uri?.let(::Selection)
++    }
++    fun syncFrame() { active.get()?.takeIf { it.current() }?.caster?.requestSyncFrame() }
++
++    suspend fun run(context: Context, attempt: Long, owner: Long, current: () -> Boolean,
++                    started: () -> Unit) = coroutineScope {
++        val token = RustCoreBridge.nativeVoiceKeyToken()
++        check(token != 0L && current())
++        val plan = SettingsStore.encodingPlan
++        var attached = false
++        for ((size, codec, mode, support) in plan.encoderAttempts(VideoCodec.H264, VideoHardwareCapabilities::encoderSupport)) {
++            currentCoroutineContext().ensureActive()
++            if (!current()) return@coroutineScope
++            val encoder = SpikeCaster(width = size.width, height = size.height, fps = size.fps,
++                bitrate = size.bitrate, tag = "LinkProbe", preferredCodec = VideoCodec.H264, encoderMode = mode,
++                receiverRateLimited = SettingsStore.receiverMaxFps != null, engineToken = token, projectionTimestamps = true)
++            val lease = Lease(owner, attempt, encoder, current)
++            var display: VirtualDisplay? = null
++            var presentation: Presentation? = null
++            var audio: kotlinx.coroutines.Job? = null
++            try {
++                if (support != null) encoder.startHardwareEncoder(codec, support) else encoder.startEncoder()
++                encoder.traceFirstFrame(MainScreenFirstFrame.home(attempt, token, owner, reuse = false))
++                report.note(attempt, ParkedReport.Event.ENCODER_STARTED)
++                val surface = checkNotNull(encoder.encoderSurface)
++                withContext(Dispatchers.Main.immediate) {
++                    check(current())
++                    val manager = checkNotNull(context.getSystemService(DisplayManager::class.java))
++                    val output = checkNotNull(manager.createVirtualDisplay("LinkProbe Cards",
++                        size.width, size.height, size.densityDpi, surface,
++                        DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION or DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY))
++                    display = output
++                    check(output.display.flags and Display.FLAG_PRIVATE != 0)
++                    val window = Presentation(context, output.display, R.style.Theme_HyperCar)
++                    presentation = window
++                    window.setCancelable(false)
++                    window.setContentView(Card(window.context, lease))
++                    window.show()
++                }
++                encoder.reportVideoSize()
++                encoder.requestSyncFrame()
++                val until = android.os.SystemClock.elapsedRealtime() + 3_000
++                while (encoder.encodedFrameCount == 0L && current() && android.os.SystemClock.elapsedRealtime() < until) delay(50)
++                if (!current()) return@coroutineScope
++                check(encoder.encodedFrameCount > 0)
++                report.note(attempt, ParkedReport.Event.FRAME_ENCODED)
++                attached = true
++                active.set(lease)
++                ready.value = owner
++                started()
++                io.github.hypercar.carui.MusicNotificationListener.sync(context)
++                audio = launch(Dispatchers.IO) {
++                    lease.selection.collectLatest { request ->
++                        lease.audioText = R.string.lp_idle
++                        if (request == null || !current()) return@collectLatest
++                        try {
++                            check(HyperCarRepo.requestPlaybackAudio(owner))
++                            check(HyperCarRepo.notifyMediaPlayback(owner, true))
++                            ParkedAudio.play(context, request.uri) { data, rate, channels ->
++                                val offered = current() && lease.selection.value === request &&
++                                    HyperCarRepo.offerParkedPcm(owner, data, rate, channels)
++                                if (offered) {
++                                    lease.audioText = R.string.lp_sending
++                                    report.note(attempt, ParkedReport.Event.PCM_SUBMITTED)
++                                }
++                                offered
++                            }
++                            lease.audioText = R.string.lp_idle
++                        } catch (stop: CancellationException) { throw stop }
++                        catch (_: Exception) {
++                            report.note(attempt, ParkedReport.Event.AUDIO_UNAVAILABLE)
++                            lease.audioText = R.string.lp_audio_failed
++                        } finally { HyperCarRepo.notifyMediaPlayback(owner, false) }
++                    }
++                }
++                while (current()) {
++                    delay(500)
++                    check(encoder.isRunning && display?.display?.isValid == true)
++                }
++                return@coroutineScope
++            } catch (stop: CancellationException) { throw stop }
++            catch (error: Exception) {
++                HyperCarRepo.log("LINKPROBE: display candidate rejected type=" + error.javaClass.simpleName)
++                if (attached) throw error
++            } finally {
++                audio?.cancel()
++                if (active.compareAndSet(lease, null)) {
++                    ready.compareAndSet(owner, null)
++                    guidance.clear()
++                }
++                withContext(NonCancellable + Dispatchers.Main.immediate) {
++                    runCatching { presentation?.dismiss() }
++                    runCatching { display?.release() }
++                }
++                encoder.stop()
++            }
++        }
++        error("Local dashboard unavailable")
++    }
++
++    private class Card(context: Context, val lease: Lease) : View(context) {
++        private val paint = TextPaint(Paint.ANTI_ALIAS_FLAG)
++        override fun onDraw(canvas: Canvas) {
++            canvas.drawColor(0xff101b29.toInt())
++            if (!lease.current()) return
++            val area = CarDisplayLayout.contentBounds(width, height)
++            if (area.width <= 0 || area.height <= 0) return
++            val bounds = minOf(area.height.toFloat(), area.width * 0.65f)
++            val margin = bounds * 0.08f
++            val max = (area.width - 2f * margin).coerceAtLeast(1f)
++            fun line(value: String, y: Float, size: Float, color: Int) {
++                paint.color = color
++                paint.textSize = bounds * size
++                canvas.drawText(TextUtils.ellipsize(value, paint, max, TextUtils.TruncateAt.END).toString(),
++                    area.x + margin, area.y + area.height * y, paint)
++            }
++            val cue = if (active.get() === lease) guidance.current(System.currentTimeMillis()) else null
++            line(context.getString(R.string.lp_title), .19f, .074f, 0xff80e6cf.toInt())
++            line(cue ?: context.getString(R.string.lp_no_cue), .48f, .105f, 0xffffffff.toInt())
++            line(context.getString(lease.audioText), .74f, .076f, 0xffc2deff.toInt())
++            line(context.getString(R.string.lp_parked), .91f, .052f, 0xffb1bdc9.toInt())
++            report.note(lease.attempt, ParkedReport.Event.CANVAS_DRAWN)
++            if (cue != null) report.note(lease.attempt, ParkedReport.Event.NAV_CUE)
++            postInvalidateDelayed(250)
++        }
++    }
++}
+diff --git a/app/src/main/java/io/github/hypercar/session/ParkedGuidance.kt b/app/src/main/java/io/github/hypercar/session/ParkedGuidance.kt
+new file mode 100644
+index 0000000..42cbadc
+--- /dev/null
++++ b/app/src/main/java/io/github/hypercar/session/ParkedGuidance.kt
+@@ -0,0 +1,51 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// LinkProbe experimental changes, 2026-12-16
++package io.github.hypercar.session
++
++import io.github.hypercar.navigation.AmapNotificationParser
++import io.github.hypercar.navigation.GoogleNotificationParser
++
++/** Memory only. Restrict both provider and notification category before touching extras.
++ * No cue survives removal, an ambiguous/malformed replacement, or a new session. */
++internal class ParkedGuidance {
++    private var timestamp = 0L
++    private var key: String? = null
++    private var prompt: String? = null
++
++    @Synchronized fun clear() { timestamp = 0; key = null; prompt = null }
++
++    @Synchronized fun update(pkg: String, notificationKey: String, posted: Long, now: Long,
++                             ongoingNavigation: Boolean, lines: () -> List<String>) {
++        if (pkg !in providers || posted < timestamp) return
++        if (!ongoingNavigation || now - posted !in 0..MAX_AGE_MS) {
++            if (notificationKey == key) clear()
++            return
++        }
++        val cue = runCatching {
++            val texts = lines().take(8).filter { it.length in 1..512 }
++            if (pkg == AMAP) AmapNotificationParser.parse(texts, true)
++            else GoogleNotificationParser.parse(texts, posted / 1000)
++        }.getOrNull()
++        key = notificationKey
++        timestamp = posted
++        prompt = cue?.takeIf { it.state == 1 && it.maneuver != null && it.instruction.isNotBlank() }
++            ?.let { turn ->
++                val meters = turn.distanceMeters
++                if (meters == null) turn.instruction else "$meters m · ${turn.instruction}"
++            }?.replace(Regex("[\\p{Cc}\\p{Cf}]"), " ")
++    }
++
++    @Synchronized fun remove(notificationKey: String, posted: Long) {
++        if (notificationKey == key && posted >= timestamp) clear()
++    }
++
++    @Synchronized fun current(now: Long): String? {
++        if (now - timestamp !in 0..MAX_AGE_MS) clear()
++        return prompt
++    }
++    companion object {
++        const val AMAP = "com.autonavi.minimap"
++        private val providers = setOf(AMAP, "com.google.android.apps.maps")
++        const val MAX_AGE_MS = 15_000L
++    }
++}
+diff --git a/app/src/main/java/io/github/hypercar/session/ParkedPolicy.kt b/app/src/main/java/io/github/hypercar/session/ParkedPolicy.kt
+new file mode 100644
+index 0000000..145ebf1
+--- /dev/null
++++ b/app/src/main/java/io/github/hypercar/session/ParkedPolicy.kt
+@@ -0,0 +1,70 @@
++// SPDX-License-Identifier: GPL-3.0-only
++// LinkProbe experimental changes, 2026-12-16
++package io.github.hypercar.session
++
++import io.github.hypercar.net.EndpointScope
++
++/** Never changes a profile, pairing identity or wireless credentials on behalf of the user. */
++internal object ParkedPolicy {
++    const val SOURCE = "parked_cards"
++    fun suggestId9(selected: String?, model: String?): Boolean =
++        selected == "bmw_id85" && model?.trim()?.let {
++            Regex("^IDC23(?:[-_ ]|$)", RegexOption.IGNORE_CASE).containsMatchIn(it)
++        } == true
++
++    fun matches(target: String?, receiver: String?, active: String?): Boolean =
++        !target.isNullOrBlank() && (receiver != null || active != null) &&
++            (receiver == null || receiver.equals(target, ignoreCase = true)) &&
++            (active == null || active.equals(target, ignoreCase = true))
++
++    fun guarded(sdk: Int, profile: String, hosts: List<String>) =
++        sdk >= 33 && (profile == "bmw_id85" || profile == "bmw_id9") &&
++            hosts.any(EndpointScope::isLinkLocal)
++
++    /** A single SRV target must own both the known address and a direct IPv4 response.
++     * No invite gets rewritten and no sibling address gets dialled. */
++    fun alternate(initial: List<AirplayTarget>, advertised: List<String>, responder: String?,
++                  port: Int, handle: Long, ready: (String, Int) -> Boolean): String? {
++        if (responder == null || port !in 1..65535 || responder.contains(':') ||
++            EndpointScope.invitationHost(responder) == null) return null
++        if (advertised.none { it == responder }) return null
++        val matching = initial.any { candidate ->
++            candidate.sourceIsCurrent && candidate.allowsNetwork(handle) &&
++                advertised.any { EndpointScope.sameAddressOnNetwork(it, candidate.host) }
++        }
++        return responder.takeIf { matching && ready(it, port) }
++    }
++}
++
++/** Input facts for a parked-test report; never includes the contents of a notification or audio URI. */
++internal class ParkedReport {
++    enum class Event { ENCODER_STARTED, CANVAS_DRAWN, FRAME_ENCODED, NAV_CUE, PCM_SUBMITTED,
++        WAITING_EXPLICIT_ENDPOINT, TARGET_UNVERIFIED, DISPLAY_UNAVAILABLE, AUDIO_UNAVAILABLE, VIDEO_WRITTEN, AUDIO_SIGNAL_PACKET }
++    private val seen = linkedSetOf<Event>()
++    private var attempt = 0L
++    private var selected = "other"
++    private val route = linkedSetOf<String>()
++    @Synchronized fun start(id: Long, profile: String) {
++        attempt = id
++        selected = when (profile) { "bmw_id9", "bmw_id85" -> profile; else -> "other" }
++        seen.clear()
++        route.clear()
++    }
++    @Synchronized fun note(id: Long, event: Event) {
++        if (id == attempt && id > 0) seen.add(event)
++    }
++    @Synchronized fun route(id: Long, ipv6: Boolean, state: io.github.hypercar.net.ControlRouteReadiness.Status) {
++        if (id == attempt && id > 0) route.add((if (ipv6) "v6_link_local:" else "v4:") + state.name)
++    }
++    @Synchronized fun text(id: Long, milestones: List<String>): String {
++        if (id == 0L || id != attempt) return "LinkProbe | NO_CURRENT_ATTEMPT"
++        val safe = milestones.filter { it in allowed }
++        return "LinkProbe Android 0.2.7.1 | profile=$selected\nstages=" + safe.joinToString(",") +
++            "\nroute=" + route.joinToString(",") + "\nobserved=" + seen.joinToString(",") +
++            "\nreceiver_display=UNKNOWN receiver_audio=UNKNOWN"
++    }
++    private val allowed = setOf("REQUESTED", "DEPENDENCIES_CHECKED", "BLUETOOTH_LISTENING", "IAP2_STARTED",
++        "IAP2_PARAMETERS", "WIFI_BOUND", "CTRL_REGISTERED", "CTRL_INVITED", "AIRPLAY_START", "RECORD",
++        "RESOURCES_ACCEPTED", "CONTROL_READY", "SCREEN_SETUP", "VIDEO_CHANNEL_READY", "FIRST_VIDEO_FRAME",
++        "WAITING_INVITATION", "UI_STARTED", "BT_INBOUND_ADMITTED", "CTRL_TCP_ACCEPTED", "CTRL_INVITE_ACK")
++}
+diff --git a/app/src/main/java/io/github/hypercar/session/StartupReadiness.kt b/app/src/main/java/io/github/hypercar/session/StartupReadiness.kt
+index ea46bb6..1593e0f 100644
+--- a/app/src/main/java/io/github/hypercar/session/StartupReadiness.kt
++++ b/app/src/main/java/io/github/hypercar/session/StartupReadiness.kt
+@@ -24,12 +24,16 @@ data class StartupReadiness(
+             "car_ui" -> if (!shizukuReady) add("安装、启动 Shizuku 并授权 HyperCar")
+             "carwith" -> if (carWithSourceProvider == null) add("安装并启用系统 CarWith 或 Car+")
+             // User starts the phone's own WLAN connection screen; no Xiaomi dependency.
+-            "system_carlife" -> Unit
++            "system_carlife", ParkedPolicy.SOURCE -> Unit
+             else -> add("选择车机画面来源")
+         }
+     }
+     val automaticIssues: List<String> get() = manualIssues +
+-        if (overlayAllowed) emptyList() else listOf("允许悬浮窗权限，以便上车自动唤醒")
++        when {
++            source == ParkedPolicy.SOURCE -> listOf("驻车卡片仅允许手动连接")
++            overlayAllowed -> emptyList()
++            else -> listOf("允许悬浮窗权限，以便上车自动唤醒")
++        }
+     val manualReady: Boolean get() = manualIssues.isEmpty()
+     val automaticReady: Boolean get() = automaticIssues.isEmpty()
+     // A short ACL/companion wake can precede delivery of the Shizuku Binder.
+diff --git a/app/src/main/java/io/github/hypercar/settings/SettingsStore.kt b/app/src/main/java/io/github/hypercar/settings/SettingsStore.kt
+index 3db0eae..497ea7a 100644
+--- a/app/src/main/java/io/github/hypercar/settings/SettingsStore.kt
++++ b/app/src/main/java/io/github/hypercar/settings/SettingsStore.kt
+@@ -145,9 +145,9 @@ object SettingsStore {
+     val standbyPaused: Boolean
+         get() = automaticPause == io.github.hypercar.session.AutomaticConnectionPause.UNTIL_RESUMED
+ 
+-    /** 默认开启，启动条件满足后开始监听。 */
++    /** 实验包默认关闭自动监听。 */
+     var autoConnect: Boolean
+-        get() = p().getBoolean(KEY_AUTO_CONNECT, true)
++        get() = p().getBoolean(KEY_AUTO_CONNECT, false)
+         set(v) = p().edit().putBoolean(KEY_AUTO_CONNECT, v).apply()
+ 
+     internal fun compatibilityCaffEnabled(mac: String?): Boolean =
+@@ -169,9 +169,9 @@ object SettingsStore {
+         get() = p().getBoolean("screen_resource_lifecycle", false)
+         set(v) = p().edit().putBoolean("screen_resource_lifecycle", v).apply()
+ 
+-    /** 选中的车机档案 id（见 `headunit/HeadUnitProfile.kt`）；默认宝马 iD8.5。 */
++    /** 选中的车机档案 id（见 `headunit/HeadUnitProfile.kt`）；实验包新安装默认 BMW ID9（IDC23）。 */
+     var headUnitProfileId: String
+-        get() = p().getString(KEY_HEAD_UNIT, "bmw_id85") ?: "bmw_id85"
++        get() = p().getString(KEY_HEAD_UNIT, "bmw_id9") ?: "bmw_id9"
+         set(v) = p().edit().putString(KEY_HEAD_UNIT, v).apply()
+ 
+     var hcp3Trial: Hcp3Trial
+@@ -445,7 +445,7 @@ object SettingsStore {
+ 
+     internal val yadea = YadeaSettings(::p)
+ 
+-    /** 车机画面来源：自绘车机首页、系统 CarWith 或手机 CarLife+。 */
++    /** 车机画面来源：驻车卡片、自绘车机首页、系统 CarWith 或手机 CarLife+。 */
+     var carSource: String
+         get() = p().getString("car_source", "car_ui") ?: "car_ui"
+         set(v) = p().edit().putString("car_source", v).apply()
+@@ -630,7 +630,7 @@ object SettingsStore {
+             if (headUnitProfile.id == io.github.hypercar.headunit.HeadUnitProfiles.BMW_ID85.id) {
+                 append("\"bmw_id85_siri_prewarm\":true,")
+             }
+-            if (!carWithSource && selfCallAudio) append("\"self_call_audio\":true,")
++            if (!carWithSource && selfCallAudio && carSource != "parked_cards") append("\"self_call_audio\":true,")
+             if (profile.mbuxMediaCompat && !receiverModel.isNullOrBlank()) {
+                 append("\"receiver_model\":").append(org.json.JSONObject.quote(receiverModel)).append(",")
+             }
+@@ -664,11 +664,13 @@ object SettingsStore {
+             // Public CarLife+ keeps its phone microphone, as in the reference.
+             // The existing Xiaomi car-microphone bridge remains unchanged.
+             append("\"carwith_microphone\":").append(profile.airplayAudioEnabled && carWithSource && !systemCarLifeSource).append(",")
+-            append("\"video_codec\":\"").append(VideoCodecPolicy.forHardware(videoCodec, VideoHardwareCapabilities.hevcEncoderAvailable)).append("\",")
++            append("\"video_codec\":\"").append(VideoCodecPolicy.forHardware(
++                if (carSource == "parked_cards") "h264" else videoCodec,
++                VideoHardwareCapabilities.hevcEncoderAvailable)).append("\",")
+             append("\"bmw_capabilities\":").append(profile.protocolProfileId.startsWith("bmw_")).append(",")
+             append("\"audio_codec\":\"").append(audioCodec).append("\",")
+             append("\"independent_navigation_audio\":").append(independentNavigationAudio).append(",")
+-            append("\"self_microphone_asr\":").append(profile.airplayAudioEnabled && carVoiceRecognition && !carWithSource).append(",")
++            append("\"self_microphone_asr\":").append(profile.airplayAudioEnabled && carVoiceRecognition && !carWithSource && carSource != "parked_cards").append(",")
+             append("\"keep_alive_stats\":").append(keepAliveStats).append(",")
+             append("\"request_receiver_stats\":").append(debugLogEnabled).append(",")
+             append("\"bmw_box_bootstrap\":").append(io.github.hypercar.headunit.ReceiverCompatibility.useBmwBootstrap(
+diff --git a/app/src/main/java/io/github/hypercar/ui/screens/HomeScreen.kt b/app/src/main/java/io/github/hypercar/ui/screens/HomeScreen.kt
+index 6ad2201..fc5cec4 100644
+--- a/app/src/main/java/io/github/hypercar/ui/screens/HomeScreen.kt
++++ b/app/src/main/java/io/github/hypercar/ui/screens/HomeScreen.kt
+@@ -354,7 +354,7 @@ internal fun StartupReadiness.radioSettingsEntries(): List<Pair<Int, String>> =
+ 
+ @Composable
+ private fun degradedChipHint(snapshot: SessionSnapshot, startup: StartupReadiness): String? = when {
+-    snapshot.shizukuReady -> null
++    startup.source == io.github.hypercar.session.ParkedPolicy.SOURCE || snapshot.shizukuReady -> null
+     io.github.hypercar.settings.SettingsStore.systemCarLifeMode -> stringResource(R.string.phone_carlife_projection_works_without_shizuku)
+     io.github.hypercar.settings.SettingsStore.carWithMode -> startup.carWithSourceProvider?.let {
+         stringResource(R.string.phone_carwith_works_without_shizuku, it.label)
+@@ -399,6 +399,11 @@ private fun FirstConnectGuideCard(startup: StartupReadiness, snapshot: SessionSn
+         val identified by Iap2Peer.identifiedModel.collectAsState()
+         val target = remember(revision) { SettingsStore.targetCarMac }
+         val model = identified?.takeIf { target.isNullOrBlank() || it.peer.equals(target, true) }
++        if (io.github.hypercar.session.ParkedPolicy.suggestId9(headUnit?.id, model?.name)) {
++            Text(stringResource(R.string.lp_idc23), style = MaterialTheme.typography.bodySmall, color = AmberWarning)
++            Spacer(modifier = Modifier.height(8.dp))
++        }
++        if (startup.source == "parked_cards") ParkedControls()
+         if (ReceiverCompatibility.suggestBmwId6(headUnit?.id, model?.name)) {
+             Text(stringResource(R.string.phone_bmw_nbt_profile_hint),
+                 style = MaterialTheme.typography.bodySmall, color = AmberWarning)
+@@ -419,11 +424,50 @@ private fun FirstConnectGuideCard(startup: StartupReadiness, snapshot: SessionSn
+     }
+ }
+ 
++@Composable
++private fun ParkedControls() {
++    val ctx = LocalContext.current
++    val owner by io.github.hypercar.session.ParkedCaster.ready.collectAsState()
++    var requested by remember { mutableStateOf<Long?>(null) }
++    var report by remember { mutableStateOf("") }
++    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
++        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
++    ) { uri ->
++        val target = requested
++        requested = null
++        if (uri != null && target != null && target == owner)
++            io.github.hypercar.session.ParkedCaster.pick(target, uri)
++    }
++    Text(stringResource(R.string.lp_hint), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
++    TextButton(onClick = { io.github.hypercar.carui.MusicBridge.openAccessSettings(ctx) }) {
++        Text(stringResource(R.string.lp_notifications))
++    }
++    TextButton(enabled = owner != null, onClick = {
++        requested = owner
++        runCatching { picker.launch(arrayOf("audio/*")) }.onFailure {
++            requested = null
++            android.widget.Toast.makeText(ctx, R.string.lp_audio_failed, android.widget.Toast.LENGTH_SHORT).show()
++        }
++    }) { Text(stringResource(R.string.lp_audio_pick)) }
++    TextButton(enabled = owner != null, onClick = {
++        owner?.let { io.github.hypercar.session.ParkedCaster.pick(it, null) }
++    }) { Text(stringResource(R.string.lp_audio_stop)) }
++    TextButton(onClick = { report = HyperCarRepo.parkedReport() }) { Text(stringResource(R.string.lp_preview)) }
++    if (report.isNotEmpty()) {
++        Text(report, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
++        TextButton(onClick = {
++            ctx.getSystemService(android.content.ClipboardManager::class.java)
++                ?.setPrimaryClip(android.content.ClipData.newPlainText("LinkProbe", report))
++        }) { Text(stringResource(R.string.lp_copy)) }
++    }
++}
++
+ @Composable
+ private fun FirstConnectSteps(startup: StartupReadiness, pairingHint: String?, showBmwReconnectHelp: Boolean) {
+     val context = androidx.compose.ui.platform.LocalContext.current
+     val source = startup.source
+     val sourceTip = when (source) {
++        "parked_cards" -> stringResource(R.string.lp_hint)
+         "car_ui" -> stringResource(R.string.phone_guide_hypercar_source)
+         "carwith" -> when (startup.carWithSourceProvider) {
+             CarWithSourceProvider.Xiaomi -> stringResource(R.string.phone_guide_carwith_source)
+diff --git a/app/src/main/java/io/github/hypercar/ui/screens/SettingsScreen.kt b/app/src/main/java/io/github/hypercar/ui/screens/SettingsScreen.kt
+index 067e189..f0eff84 100644
+--- a/app/src/main/java/io/github/hypercar/ui/screens/SettingsScreen.kt
++++ b/app/src/main/java/io/github/hypercar/ui/screens/SettingsScreen.kt
+@@ -1493,6 +1493,7 @@ fun CarSourceSection(
+             GlassPanel(contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)) {
+                 AdaptiveChoiceGroup(
+                     options = buildList {
++                        add("parked_cards" to stringResource(R.string.lp_source))
+                         add("car_ui" to stringResource(R.string.phone_hypercar_interface))
+                         if (carWithLabel != null) add("carwith" to carWithLabel)
+                         add("system_carlife" to "CarLife+")
+@@ -1508,6 +1509,7 @@ fun CarSourceSection(
+                 Spacer(Modifier.height(8.dp))
+                 Text(when {
+                     connected -> stringResource(R.string.phone_disconnect_to_switch_projection_sources)
++                    current == "parked_cards" -> stringResource(R.string.lp_hint)
+                     current == "system_carlife" -> stringResource(R.string.phone_carlife_wireless_instructions)
+                     current == "carwith" && carWithLabel != null -> stringResource(R.string.phone_carwith_scaling_hint, carWithLabel)
+                     current == "carwith" -> stringResource(R.string.phone_carwith_unavailable)
+@@ -1537,6 +1539,10 @@ fun CarSourceSection(
+                 Text(stringResource(R.string.phone_disconnect_to_change_source), color = AmberWarning,
+                     style = MaterialTheme.typography.bodySmall)
+             }
++            Text(stringResource(R.string.lp_hint), color = TextSecondary, style = MaterialTheme.typography.bodySmall)
++            CapsuleButton(stringResource(R.string.lp_source), onClick = { selectSource("parked_cards") },
++                enabled = !connected, modifier = Modifier.fillMaxWidth(), filled = current == "parked_cards")
++            Spacer(Modifier.height(12.dp))
+             Text(stringResource(R.string.phone_hypercar_head_unit_interface), color = TextPrimary, style = MaterialTheme.typography.titleSmall)
+             Text(if (compact) stringResource(R.string.phone_hypercar_source_summary)
+                 else stringResource(R.string.phone_hypercar_source_details),
+diff --git a/app/src/main/java/io/github/hypercar/update/UpdateChecker.kt b/app/src/main/java/io/github/hypercar/update/UpdateChecker.kt
+index 1fd2e9d..be89d39 100644
+--- a/app/src/main/java/io/github/hypercar/update/UpdateChecker.kt
++++ b/app/src/main/java/io/github/hypercar/update/UpdateChecker.kt
+@@ -109,6 +109,10 @@ object UpdateCenter {
+ 
+     /** Share one check across tab changes. A manual check only updates the About page. */
+     fun check(context: Context, startup: Boolean = false) {
++        if (BuildConfig.APPLICATION_ID == "io.github.harmonyplay.linkprobe.drive") {
++            if (!startup) _state.value = UpdateUiState.Failed("独立实验包不支持原版更新 / Separate lab build")
++            return
++        }
+         val app = context.applicationContext
+         val prefs = prefs(app)
+         if (startup && !due(startupEnabled(app), prefs.getLong(KEY_LAST_CHECK, 0L), System.currentTimeMillis())) return
+diff --git a/app/src/main/res/values-b+zh+Hans/lp_cards.xml b/app/src/main/res/values-b+zh+Hans/lp_cards.xml
+new file mode 100644
+index 0000000..154a0c9
+--- /dev/null
++++ b/app/src/main/res/values-b+zh+Hans/lp_cards.xml
+@@ -0,0 +1,19 @@
++<resources>
++    <string name="lp_source">驻车卡片</string>
++    <string name="lp_title">连测匣   /   导航提示</string>
++    <string name="lp_hint">驻车后，先在「我的车机」选已配对目标和档案（IDC23 选 BMW ID9），再手动启动。可选授权通知使用权，显示同一安卓环境内高德或 Google 地图的转向提示，不是完整地图。连接后可选本地音乐，画面和声音需在车端确认。不需要 Shizuku 或 CarLife+。</string>
++    <string name="lp_parked">仅限驻车测试 · 导航以手机为准</string>
++    <string name="lp_no_cue">等待新的导航提示</string>
++    <string name="lp_idle">音乐 · 请在手机上选择音频文件</string>
++    <string name="lp_sending">音乐 · 正在送入音频流</string>
++    <string name="lp_audio_failed">所选音频无法播放</string>
++    <string name="lp_unavailable">无法开启应用专属画面或编码器</string>
++    <string name="lp_idc23">识别到 IDC23。请断开后，在「我的车机」中选择 BMW ID9。</string>
++    <string name="lp_target">请先在「我的车机」中选择已配对的目标车机。</string>
++    <string name="lp_notifications">可选：为导航提示开启通知使用权</string>
++    <string name="lp_audio_pick">选择一首音乐并发送到本车</string>
++    <string name="lp_audio_stop">停止音乐</string>
++    <string name="lp_preview">预览本次脱敏诊断</string>
++    <string name="lp_copy">只复制上方摘要</string>
++    <string name="lp_mismatch">本轮接收端身份无法与所选车机核对，已停止投送。</string>
++</resources>
+diff --git a/app/src/main/res/values/lp_cards.xml b/app/src/main/res/values/lp_cards.xml
+new file mode 100644
+index 0000000..40e2c94
+--- /dev/null
++++ b/app/src/main/res/values/lp_cards.xml
+@@ -0,0 +1,19 @@
++<resources>
++    <string name="lp_source">Parked cards</string>
++    <string name="lp_title">LinkProbe   /   Navigation</string>
++    <string name="lp_hint">Park first. Choose your paired target and profile (IDC23: BMW ID9), then start manually. Optional notification access shows ongoing Amap or Google Maps turn cues, not a full map. After connection choose a local song; audio and display require verification. No Shizuku or CarLife+ required.</string>
++    <string name="lp_parked">Parked test only · Check directions on the phone</string>
++    <string name="lp_no_cue">Waiting for a new turn cue</string>
++    <string name="lp_idle">Music · Choose a file on your phone</string>
++    <string name="lp_sending">Music · Sending decoded samples</string>
++    <string name="lp_audio_failed">Cannot play the selected audio</string>
++    <string name="lp_unavailable">Private display or encoder unavailable</string>
++    <string name="lp_idc23">IDC23 detected. Stop and choose BMW ID9 in My head unit.</string>
++    <string name="lp_target">Select your paired target in My head unit first.</string>
++    <string name="lp_notifications">Optional: notification access for turn cues</string>
++    <string name="lp_audio_pick">Choose and send one song to this receiver</string>
++    <string name="lp_audio_stop">Stop music</string>
++    <string name="lp_preview">Preview safe session summary</string>
++    <string name="lp_copy">Copy this summary only</string>
++    <string name="lp_mismatch">Receiver identity does not match the selected vehicle. Nothing projected.</string>
++</resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 3619bf5..887f98e 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources xmlns:tools="http://schemas.android.com/tools" tools:locale="en">
+-    <string name="app_name" translatable="false">HyperCar</string>
++    <string name="app_name" translatable="false">LinkProbe Drive Lab</string>
+     <string name="app_author" translatable="false">fw867</string>
+     <string name="app_repo" translatable="false">github.com/fw867/hypercar</string>
+ </resources>
+diff --git a/app/src/test/java/io/github/hypercar/session/ParkedSessionTest.kt b/app/src/test/java/io/github/hypercar/session/ParkedSessionTest.kt
+new file mode 100644
+index 0000000..19d40a5
+--- /dev/null
++++ b/app/src/test/java/io/github/hypercar/session/ParkedSessionTest.kt
+@@ -0,0 +1,98 @@
++// SPDX-License-Identifier: GPL-3.0-only
++package io.github.hypercar.session
++
++import io.github.hypercar.net.ControlRouteReadiness
++import org.junit.Assert.*
++import org.junit.Test
++
++class ParkedSessionTest {
++    @Test fun onlyTheExactHardwareTokenSuggestsID9AndNeverSilentlySwitches() {
++        assertTrue(ParkedPolicy.suggestId9("bmw_id85", "IDC23-U12-example"))
++        assertTrue(ParkedPolicy.suggestId9("bmw_id85", " idc23 "))
++        for (model in listOf("MGU-55", "SomeIDC23", "IDC230", "IDC23evil", null))
++            assertFalse(ParkedPolicy.suggestId9("bmw_id85", model))
++        assertFalse(ParkedPolicy.suggestId9("bmw_id9", "IDC23-U12"))
++        assertFalse(ParkedPolicy.suggestId9("generic", "IDC23"))
++    }
++    @Test fun selectedTargetAloneCannotAuthorizeOutput() {
++        assertTrue(ParkedPolicy.matches("CAR", "car", null))
++        assertTrue(ParkedPolicy.matches("CAR", null, "car"))
++        assertTrue(ParkedPolicy.matches("CAR", "Car", "car"))
++        assertFalse(ParkedPolicy.matches("CAR", null, null))
++        assertFalse(ParkedPolicy.matches("CAR", "Car", "other"))
++        assertFalse(ParkedPolicy.matches("CAR", "other", "car"))
++        assertFalse(ParkedPolicy.matches(null, "CAR", "CAR"))
++    }
++    @Test fun id9AndMguBothGetTheRouteGuard() {
++        val hosts = listOf("192.0.2.8", "fe80::4")
++        for (profile in listOf("bmw_id9", "bmw_id85")) {
++            assertTrue(ParkedPolicy.guarded(36, profile, hosts))
++            assertFalse(ParkedPolicy.guarded(32, profile, hosts))
++            assertFalse(ParkedPolicy.guarded(36, profile, listOf("192.0.2.8")))
++        }
++        assertFalse(ParkedPolicy.guarded(36, "bmw_id6", hosts))
++    }
++    @Test fun srvAddressMustBeDirectAndBelongToCurrentEndpoint() {
++        val hosts = listOf("fe80::4%2", "192.0.2.4", "192.0.2.99")
++        fun resolve(host: String = "fe80::4", responder: String? = "192.0.2.4", network: Long = 11L,
++                    port: Int = 8077, addresses: List<String> = hosts, ok: Boolean = true) =
++            ParkedPolicy.alternate(listOf(AirplayTarget(host, 8077, 11L)), addresses, responder, port, network) { a, p ->
++                ok && a == "192.0.2.4" && p == 8077
++            }
++        assertEquals("192.0.2.4", resolve())
++        assertNull(resolve(network = 12))
++        assertNull(resolve(responder = null))
++        assertNull(resolve(host = "fe80::8"))
++        assertNull(resolve(port = 0))
++        assertNull(resolve(ok = false))
++        assertNull(resolve(addresses = listOf("fe80::4", "192.0.2.99")))
++    }
++    @Test fun sourceDoesNotMakeShellOrBackgroundPathsReady() {
++        val read = StartupReadiness(ParkedPolicy.SOURCE, overlayAllowed = true)
++        assertTrue(read.manualReady)
++        assertFalse(read.canForwardWake)
++        assertFalse(read.automaticReady)
++        assertFalse(read.copy(wifiEnabled = false).manualReady)
++        assertFalse(read.copy(bluetoothEnabled = false).manualReady)
++        assertFalse(read.copy(missingPermissions = listOf("Nearby")).manualReady)
++        assertFalse(read.copy(source = "car_ui").manualReady)
++        assertFalse(read.copy(source = "carwith").manualReady)
++    }
++    @Test fun noHintsFromUnrelatedNotificationsOrPromotions() {
++        val guide = ParkedGuidance()
++        guide.update("other.app", "n", 100, 110, true) { error("other app extras") }
++        guide.update(ParkedGuidance.AMAP, "n", 100, 110, false) { error("promotion extras") }
++        assertNull(guide.current(110))
++        guide.update(ParkedGuidance.AMAP, "n", 100, 110, true) { listOf("300米后右转进入人民路") }
++        assertEquals("300 m · 右转进入人民路", guide.current(110))
++        guide.remove("other", 111)
++        assertNotNull(guide.current(112))
++        guide.remove("n", 100)
++        assertNull(guide.current(113))
++    }
++    @Test fun cueCannotSurviveStaleReplaysAndRestrictions() {
++        val guide = ParkedGuidance()
++        guide.update(ParkedGuidance.AMAP, "n", 100, 110, true) { listOf("300米后右转") }
++        assertNotNull(guide.current(110))
++        guide.update(ParkedGuidance.AMAP, "n", 101, 111, true) { listOf("300米后右转", "前方禁止右转") }
++        assertNull(guide.current(112))
++        guide.update(ParkedGuidance.AMAP, "n", 120, 125, true) { listOf("300米后右转") }
++        assertNull(guide.current(120 + ParkedGuidance.MAX_AGE_MS + 1))
++        guide.update(ParkedGuidance.AMAP, "n", 120, 20000, true) { listOf("300米后右转") }
++        assertNull(guide.current(20001))
++    }
++    @Test fun previewIsAllowListedAndGenerationBound() {
++        val report = ParkedReport()
++        report.start(15, "unknown:private")
++        report.note(14, ParkedReport.Event.VIDEO_WRITTEN)
++        report.note(15, ParkedReport.Event.FRAME_ENCODED)
++        report.route(15, true, ControlRouteReadiness.Status.MISSING_SOURCE)
++        val summary = report.text(15, listOf("WIFI_BOUND", "GPS", "route=private", "MAC", "ABC"))
++        for (token in listOf("private", "GPS", "MAC", "ABC", "VIDEO_WRITTEN")) assertFalse(summary.contains(token))
++        for (token in listOf("WIFI_BOUND", "FRAME_ENCODED", "MISSING_SOURCE", "receiver_display=UNKNOWN"))
++            assertTrue(summary.contains(token))
++        report.start(16, "bmw_id9")
++        assertFalse(report.text(16, emptyList()).contains("FRAME_ENCODED"))
++        assertFalse(report.text(15, emptyList()).contains("MISSING_SOURCE"))
++    }
++}
+diff --git a/app/src/test/java/io/github/hypercar/session/ScopedControlRouteTest.kt b/app/src/test/java/io/github/hypercar/session/ScopedControlRouteTest.kt
+new file mode 100644
+index 0000000..11eff09
+--- /dev/null
++++ b/app/src/test/java/io/github/hypercar/session/ScopedControlRouteTest.kt
+@@ -0,0 +1,103 @@
++// SPDX-License-Identifier: GPL-3.0-only
++package io.github.hypercar.session
++
++import io.github.hypercar.net.ControlRouteReadiness
++import io.github.hypercar.net.SessionSocketLease
++import java.net.Inet6Address
++import java.net.InetAddress
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.withTimeout
++import org.junit.Assert.*
++import org.junit.Test
++
++class ScopedControlRouteTest {
++    private val ll = InetAddress.getByName("fe80::44")
++    private val v4 = InetAddress.getByName("192.0.2.7")
++    private val ready = ControlRouteReadiness.Status.READY
++    private val bound = 13L
++    private val initial = AirplayTarget("fe80::44", 32113, bound)
++    private val observedV4 = AirplayTarget("192.0.2.7", 32115, bound)
++
++    private fun snapshot(vararg addresses: String, iff: String = "synthetic", index: Int = 12,
++        route: Boolean = true) = ControlRouteReadiness.Snapshot(iff, index, addresses.map(InetAddress::getByName)) { route }
++    private fun inspect(scope: String? = null, snap: ControlRouteReadiness.Snapshot?) =
++        ControlRouteReadiness.inspect(ll, scope, snap)
++
++    @Test fun ipv4OnlyAndGlobalV6AreNotSourceForLinkLocal() {
++        val link = snapshot("192.0.2.8", "2001:db8::12")
++        assertEquals(ControlRouteReadiness.Status.MISSING_SOURCE, inspect(null, link))
++        assertEquals(ready, ControlRouteReadiness.inspect(v4, null, link))
++    }
++
++    @Test fun routeRequiresExplicitZoneAndOnLinkEvidence() {
++        val link = snapshot("fe80::a")
++        assertEquals(ready, inspect("synthetic", link))
++        assertEquals(ready, inspect("12", link))
++        assertEquals(ControlRouteReadiness.Status.SCOPE_MISMATCH, inspect("other", link))
++        assertEquals(ControlRouteReadiness.Status.MISSING_LINK, inspect(null, null))
++        assertEquals(ControlRouteReadiness.Status.NO_ON_LINK_ROUTE, inspect(null, snapshot("fe80::a", route = false)))
++        assertEquals(ControlRouteReadiness.Status.NOT_UNICAST, inspect(null, snapshot("fe80::44")))
++        val wrongScope = Inet6Address.getByAddress(null, InetAddress.getByName("fe80::a").address, 4)
++        assertEquals(ControlRouteReadiness.Status.MISSING_SOURCE, inspect(null, link.copy(addresses = listOf(wrongScope))))
++    }
++
++    @Test fun ipFamilyMissingGetsNoSocketAndDoesNotPoisonEndpointWhileWaiting() = runBlocking {
++        var time = 0L
++        val opened = mutableListOf<AirplayTarget>()
++        val invalidated = mutableListOf<AirplayTarget>()
++        val connector = AirplayEndpointConnector(current = { true }, now = { time },
++            open = { address -> opened += address; 91 }, close = { _: Int -> fail() },
++            invalidate = { invalidated += it }, updates = { emptyList() }, discover = { emptyList() },
++            pause = { time += 400 }, networkHandle = bound, routeReady = { time >= 1_600 })
++        assertEquals(initial, connector.connect(listOf(initial), 8_000)?.target)
++        assertEquals(1_600, time.toInt())
++        assertEquals(listOf(initial), opened)
++        assertTrue(invalidated.isEmpty())
++    }
++
++    @Test fun unreachableFamilyTimesOutWithoutDial() = runBlocking {
++        var time = 0L
++        val c = AirplayEndpointConnector<Int>(current = { true }, now = { time },
++            open = { error("no socket on unavailable route") }, close = {}, invalidate = { fail() },
++            updates = { emptyList() }, discover = { emptyList() }, pause = { time += 400 }, routeReady = { false })
++        assertNull(c.connect(listOf(initial), 8_000))
++        assertNull(c.connectOnce(initial))
++        assertEquals(8_000, time.toInt())
++    }
++
++    @Test fun discoveryCanSupplyVerifiedIPv4ButNeverUnrelatedNetwork() = runBlocking {
++        val opened = mutableListOf<AirplayTarget>()
++        val foreign = observedV4.copy(verifiedNetworkHandle = 14)
++        val c = AirplayEndpointConnector(current = { true }, now = { 0L },
++            open = { target -> opened += target; 7 }, close = { _: Int -> fail() }, invalidate = { fail() },
++            updates = { emptyList() }, discover = { listOf(foreign, observedV4) }, pause = { error("late alternative available") },
++            networkHandle = bound, routeReady = { it != initial })
++        assertEquals(observedV4, c.connect(listOf(initial), 8_000)?.target)
++        assertEquals(listOf(observedV4), opened)
++        val hints = AirplayEndpointHints()
++        assertNull(hints.advertisedFor(observedV4.host))
++        hints.advertised(observedV4)
++        assertEquals(32115, hints.advertisedFor(observedV4.host)?.port)
++    }
++
++    @Test fun routeDisappearsBeforeConnectAndNewAttemptStopsOldRetry() = runBlocking {
++        var session = true
++        var opens = 0
++        val c = AirplayEndpointConnector<Int>(current = { session }, now = { 0L },
++            open = { opens++; throw ScopedControlRoutePending() }, close = {}, invalidate = { fail("not a peer failure") },
++            updates = { emptyList() }, discover = { emptyList() }, pause = { session = false })
++        assertTrue(runCatching { c.connect(listOf(initial), 8_000) }.exceptionOrNull() is CancellationException)
++        assertEquals(1, opens)
++    }
++
++    @Test fun existingNetworkSignalWakesWithoutChangingNetwork() = runBlocking {
++        val lease = SessionSocketLease(bound)
++        lease.signalNetworkChange()
++        withTimeout(200) { lease.awaitNetworkChangeOrPoll() }
++        lease.invalidate()
++        withTimeout(200) { lease.awaitNetworkChangeOrPoll() }
++        assertEquals(bound, lease.network)
++        assertFalse(lease.isActive)
++    }
++}
+diff --git a/version.properties b/version.properties
+index c47063d..0b5e402 100644
+--- a/version.properties
++++ b/version.properties
+@@ -2,5 +2,5 @@
+ # Bump both values once per uncommitted local build/install batch; see AGENTS.md.
+ # Rebuilds in the same batch keep the version; commit this file with the code.
+ # versionCode stays above existing local installs; it is independent of the display number.
+-versionName=0.1.0.699
+-versionCode=10795
++versionName=0.2.7.1
++versionCode=20701
