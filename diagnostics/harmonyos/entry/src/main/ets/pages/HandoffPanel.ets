@@ -1,106 +1,133 @@
-import { handoff } from '../probe/WifiHandoff'
-import { HandoffLog } from '../probe/Handoff'
-import { codecDeclaration } from '../probe/Codec'
+import { common } from '@kit.AbilityKit'
+import { dualBench } from '../probe/DualStackBench'
+import { buildName, sourceCommit, declarePhone, recordProviderBoundary, summaryJson, timelineJsonl, exportReport } from '../probe/GateLog'
 
 @Component
 export struct HandoffPanel {
-  @StorageProp('hpBackground') @Watch('left') backgroundEvents: number = 0
-  @State private running: boolean = false
+  @StorageProp('hpBackground') @Watch('leave') backgroundEvents: number = 0
+  @State private phone: boolean = false
+  @State private family: number = 4
+  @State private peer: string = ''
+  @State private port: string = ''
+  @State private code: string = ''
+  @State private busy: boolean = false
+  @State private saving: boolean = false
   @State private statusLine: string = ''
-  @State private selection: string = 'UNKNOWN'
-  @State private peerMode: boolean = false
-  @State private hostText: string = ''
-  @State private pairText: string = ''
-  @State private resultVisible: boolean = false
-  @State private details: string = ''
-  private result: HandoffLog | undefined = undefined
+  @State private row4: string[] = ['未测','未测','未测','未测','未测']
+  @State private row6: string[] = ['未测','未测','未测','未测','未测']
+  @State private preview: string = ''
+  @State private timeline: boolean = false
+  @State private saved: string = ''
 
-  private left(): void {
-    this.hostText = ''
-    this.pairText = ''
-    handoff.stop(true)
+  aboutToAppear(): void { declarePhone(false) }
+  private leave(): void {
+    this.peer = ''
+    this.port = ''
+    this.code = ''
+    this.preview = ''
+    dualBench.cancel()
   }
-  aboutToDisappear(): void { this.left() }
-
+  aboutToDisappear(): void { this.leave() }
+  private choose(family: number): void {
+    this.leave()
+    this.family = family
+    this.statusLine = ''
+  }
   private startCheck(): void {
-    if (this.running) return
-    this.resultVisible = false
-    this.selection = 'UNKNOWN'
-    this.result = undefined
-    this.details = ''
-    this.statusLine = this.peerMode ? '正在核对电脑测试端…' : '正在读取当前网络…'
-    this.running = true
-    handoff.begin(!this.peerMode, this.hostText.trim(), this.pairText.trim(),
-      (info: string) => { this.statusLine = info },
-      (info: string, result: HandoffLog) => {
-        this.statusLine = info + (this.peerMode ? '' : '。' + result.summary())
-        this.result = result
-        this.resultVisible = true
-        this.running = false
+    if (this.busy || this.saving) return
+    this.preview = ''
+    this.saved = ''
+    this.busy = true
+    this.statusLine = '正在核对当前 Wi-Fi…'
+    if (this.family === 0 || this.family === 4) this.row4 = ['未测','未测','未测','未测','未测']
+    if (this.family === 0 || this.family === 6) this.row6 = ['未测','未测','未测','未测','未测']
+    dualBench.start(this.family, true, this.peer.trim(), Number(this.port), this.code,
+      (note: string, a: string[], b: string[], done: boolean) => {
+        if (a.length === 5 && this.family !== 6) this.row4 = a
+        if (b.length === 5 && this.family !== 4) this.row6 = b
+        this.statusLine = note
+        if (done) this.busy = false
       })
-    this.hostText = ''
-    this.pairText = ''
+    this.peer = ''
+    this.port = ''
+    this.code = ''
   }
-  private show(env: string): void {
-    if (!this.running && this.result !== undefined) {
-      this.details = this.result.preview(env, this.selection, codecDeclaration())
-    }
+  private async save(): Promise<void> {
+    if (this.saving || this.busy || !this.preview) return
+    this.saving = true
+    try {
+      this.saved = await exportReport(this.getUIContext().getHostContext() as common.UIAbilityContext,
+        this.preview, this.timeline)
+    } finally { this.saving = false }
   }
   @Builder
-  preference(code: string, display: string) {
-    Button((this.selection === code ? '已选 · ' : '') + display).width('100%')
-      .onClick(() => {
-        this.selection = this.selection === code ? 'UNKNOWN' : code
-        this.details = ''
-      })
+  private resultRow(title: string, row: string[]) {
+    Row() {
+      Text(title).fontSize(12).layoutWeight(1)
+      Text(row[0]).fontSize(12).layoutWeight(1)
+      Text(row[1]).fontSize(12).layoutWeight(1)
+      Text(row[2]).fontSize(12).layoutWeight(1)
+      Text(row[3]).fontSize(12).layoutWeight(1)
+      Text(row[4]).fontSize(12).layoutWeight(1)
+    }.width('100%')
   }
   build() {
     Column({ space: 9 }) {
-      Text(this.peerMode ? '离车测试台 · 仅限自有电脑' : '驻车 · 蓝牙之后的 Wi-Fi')
+      Text('网络对照 · ' + buildName + ' / ' + sourceCommit.slice(0, 10))
         .fontSize(18).fontWeight(FontWeight.Bold).fontColor('#14294A').width('100%')
-      if (!this.peerMode) {
-        Text('停稳并挂入 P 挡。开始后保持页面在前台，在车机操作添加设备。仅核对手机网络和套接字绑定，不主动入网、不连接车辆、不发包。')
-          .fontSize(15).width('100%')
-        Button('已驻车，观察 60 秒').width('100%').enabled(!this.running).onClick(() => { this.startCheck() })
+      Text('先选实际环境。切换环境不会更改已记录的结果。').fontSize(14).width('100%')
+      Row({ space: 6 }) {
+        Button(this.phone ? '已选：真机' : '真机').layoutWeight(1)
+          .onClick(() => { this.phone = true; declarePhone(true) })
+        Button(this.phone ? '模拟器' : '已选：模拟器').layoutWeight(1)
+          .onClick(() => { this.phone = false; declarePhone(false) })
+      }.enabled(!this.busy && !this.saving).width('100%')
+      Row({ space: 6 }) {
+        Button('IPv4 台架').layoutWeight(1).onClick(() => { this.choose(4) })
+        Button('IPv6 台架').layoutWeight(1).onClick(() => { this.choose(6) })
+      }.enabled(!this.busy && !this.saving).width('100%')
+      Button('驻车网络观察').width('100%').enabled(!this.busy && !this.saving).onClick(() => { this.choose(0) })
+      if (this.family === 0) {
+        Text('停稳并挂入 P 挡，在系统确认当前 Wi-Fi 属于自己的车辆。前台只读 60 秒，不向车机发包。与另一应用分时观察，不能证明同一租约。')
+          .fontSize(14).width('100%')
+        Button('已驻车并核对 Wi-Fi，开始观察').width('100%').enabled(!this.busy && !this.saving)
+          .onClick(() => { this.startCheck() })
       } else {
-        Text('请离车，在自家可信 Wi-Fi 上运行电脑测试端。只填该工具给出的电脑地址和临时测试码，不填车机地址、配对码或密码。仅向该电脑发送一帧自绘彩条。')
-          .fontSize(15).width('100%')
-        TextInput({ placeholder: '电脑测试端的 IPv4 地址', text: this.hostText })
-          .maxLength(15).enabled(!this.running).onChange((v: string) => { this.hostText = v })
-        TextInput({ placeholder: '电脑测试端显示的八位临时码', text: this.pairText })
-          .maxLength(8).enabled(!this.running).onChange((v: string) => { this.pairText = v })
-        Button('仅连接我的测试端一次').width('100%')
-          .enabled(!this.running && this.hostText.length > 0 && this.pairText.length === 8)
+        Text('IPv' + this.family + ' · 仅离车使用。在自有可信 Wi-Fi 上运行电脑测试端，确认手机使用同一 Wi-Fi。只填本轮台架信息，不填车机地址、配对码或密码。每次仅连接一次。')
+          .fontSize(14).width('100%')
+        TextInput({text:this.peer,placeholder:this.family === 4 ? '电脑私网 IPv4 地址' : '电脑 IPv6 链路本地或 ULA 地址，不含 % 后缀'})
+          .maxLength(39).enabled(!this.busy).onChange((v: string) => { this.peer = v })
+        TextInput({text:this.port,placeholder:'测试端口 1024–65535'}).type(InputType.Number).maxLength(5)
+          .enabled(!this.busy).onChange((v: string) => { this.port = v })
+        TextInput({text:this.code,placeholder:'八位临时测试码'}).type(InputType.Password).maxLength(8)
+          .enabled(!this.busy).onChange((v: string) => { this.code = v })
+        Button('确认同网与自有电脑，开始 IPv' + this.family).width('100%')
+          .enabled(!this.busy && !this.saving && this.peer.length > 0 && this.port.length > 0 && this.code.length === 8)
           .onClick(() => { this.startCheck() })
       }
-      if (this.running) {
-        Button('结束本次检查').width('100%').onClick(() => { handoff.stop(false) })
+      if (this.busy) {
+        Button('取消本次检查').width('100%').onClick(() => { dualBench.cancel() })
       }
-      Text(this.statusLine).fontSize(15).fontColor('#215B78').width('100%')
-      if (this.resultVisible) {
-        if (!this.peerMode) {
-          Text('选填：本次系统 Wi-Fi 入网提示（不是蓝牙配对）').fontSize(15).width('100%')
-          this.preference('NOT_SEEN', '没有看到提示')
-          this.preference('PENDING', '提示出现，尚未选择')
-          this.preference('ACCEPTED', '已确认加入')
-          this.preference('DECLINED', '已拒绝加入')
-        }
-        Text('仅本地预览。手机 Wi-Fi 不一定是车辆网络，测试台也不验证车机会话。').fontSize(15).width('100%')
-        Button('真机 · 查看切网记录').width('100%').onClick(() => { this.show('PHONE') })
-        Button('模拟器 · 查看切网记录').width('100%').onClick(() => { this.show('EMULATOR') })
-        if (this.details.length > 0) {
-          Text(this.details).fontSize(13).fontColor('#233E5D').width('100%').copyOption(CopyOptions.LocalDevice)
-        }
-      }
-      Button(this.peerMode ? '返回驻车观察' : '可选：离车测试台').width('100%').enabled(!this.running)
-        .onClick(() => {
-          this.left()
-          this.result = undefined
-          this.resultVisible = false
-          this.statusLine = ''
-          this.details = ''
-          this.peerMode = !this.peerMode
+      this.resultRow('网络',['源地址','直连','绑定','TCP','回执'])
+      this.resultRow('IPv4',this.row4)
+      this.resultRow('IPv6',this.row6)
+      Text(this.statusLine).fontSize(14).fontColor('#215B78').width('100%')
+      Text('记录仅限本进程。完成台架、驻车与本机播放后，再预览并保存。退出进程前请保存，应用不自动上传。').fontSize(14).width('100%')
+      Row({space:6}) {
+        Button('预览摘要').layoutWeight(1).onClick(() => {
+          this.timeline = false; recordProviderBoundary(); this.preview = summaryJson(); this.saved = ''
         })
+        Button('预览时间线').layoutWeight(1).onClick(() => {
+          this.timeline = true; recordProviderBoundary(); this.preview = timelineJsonl(); this.saved = ''
+        })
+      }.enabled(!this.busy && !this.saving).width('100%')
+      if (this.preview.length > 0) {
+        Text(this.preview).fontSize(12).width('100%').copyOption(CopyOptions.LocalDevice)
+        Button(this.timeline ? '确认保存 timeline.jsonl' : '确认保存 summary.json').width('100%')
+          .enabled(!this.busy && !this.saving).onClick(() => { this.save() })
+        Button('收起').width('100%').onClick(() => { this.preview = '' })
+      }
+      Text(this.saved).fontSize(14).width('100%')
     }.padding(14).borderRadius(14).backgroundColor('#FFFFFF').width('100%')
   }
 }
