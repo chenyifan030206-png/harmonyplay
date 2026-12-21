@@ -1,0 +1,240 @@
+//! GPL-3.0. Passive RFCOMM subset ported from HyperCar .699 Iap2LinkEngine.kt.
+//! No credential material, identity announcements, activation or authority in this crate.
+use std::sync::Mutex;
+pub mod crypto;
+mod h264;
+pub mod session;
+pub mod tlv8;
+
+const DETECT: &[u8] = &[0xff, 0x55, 2, 0, 0xee, 0x10];
+const MAX: usize = 65535;
+static ACTIVE: Mutex<Option<Link>> = Mutex::new(None);
+struct Offer {
+    bytes: Vec<u8>,
+    reply: Vec<u8>,
+    control: u8,
+}
+struct Link {
+    generation: u32,
+    pending: Vec<u8>,
+    offer: Option<Offer>,
+    sequence: u8,
+    last_echo: Option<std::time::Instant>,
+    written: bool,
+}
+fn checksum(s: &[u8]) -> u8 {
+    s.iter().fold(0u8, |a, b| a.wrapping_sub(*b))
+}
+fn word(s: &[u8]) -> usize {
+    u16::from_be_bytes([s[0], s[1]]) as usize
+}
+
+impl Link {
+    fn syn(&mut self, packet: &[u8]) -> Result<Vec<u8>, i32> {
+        if let Some(old) = &self.offer {
+            if old.bytes == packet {
+                return Ok(old.reply.clone());
+            }
+        }
+        let p = &packet[9..packet.len() - 1];
+        if p.len() < 13
+            || (p.len() - 10) % 3 != 0
+            || p[0] != 1
+            || !(1..=127).contains(&p[1])
+            || word(&p[2..]) < packet.len().max(24)
+            || packet[7] != 0
+        {
+            return Err(-3);
+        }
+        let mut seen = [false; 256];
+        let mut control = 0;
+        for desc in p[10..].chunks_exact(3) {
+            let id = desc[0] as usize;
+            if id == 0 || seen[id] {
+                return Err(-3);
+            }
+            seen[id] = true;
+            if desc[1] == 0 {
+                if control != 0 || desc[2] > 3 {
+                    return Err(-3);
+                }
+                control = desc[0];
+            }
+        }
+        if control == 0 {
+            return Err(-3);
+        }
+        self.sequence = self.sequence.wrapping_add(1);
+        let mut reply = packet.to_vec();
+        reply[4] = 0xc0;
+        reply[5] = self.sequence;
+        reply[6] = packet[5];
+        reply[8] = checksum(&reply[..8]);
+        let end = reply.len() - 1;
+        let body = &mut reply[9..end];
+        body[1] = 127;
+        body[2..4].copy_from_slice(&u16::MAX.to_be_bytes());
+        if word(&body[4..]) < 20 {
+            body[4..6].copy_from_slice(&1000u16.to_be_bytes());
+        }
+        let ack = word(&body[6..]).clamp(10, 32767) as u16;
+        body[6..8].copy_from_slice(&ack.to_be_bytes());
+        body[8] = if body[8] == 0 { 4 } else { body[8].min(30) };
+        body[9] = body[9].min(127);
+        reply[end] = checksum(&reply[9..end]);
+        self.offer = Some(Offer {
+            bytes: packet.to_vec(),
+            reply: reply.clone(),
+            control,
+        });
+        self.written = false;
+        Ok(reply)
+    }
+
+    // Return at most one output per call. Caller drains again after sppWriteAsync completes.
+    fn next(&mut self, input: &[u8]) -> Result<(i32, Vec<u8>), i32> {
+        if self.pending.len() + input.len() > 2 * MAX {
+            return Err(-2);
+        }
+        self.pending.extend_from_slice(input);
+        loop {
+            let b = &self.pending;
+            if b.len() < 2 {
+                return Ok((0, vec![]));
+            }
+            if b.starts_with(&DETECT[..2]) {
+                if b.len() < 6 {
+                    return Ok((0, vec![]));
+                }
+                if !b.starts_with(DETECT) {
+                    return Err(-2);
+                }
+                self.pending.drain(..6);
+                self.offer = None;
+                self.written = false;
+                if self
+                    .last_echo
+                    .is_some_and(|t| t.elapsed().as_millis() < 250)
+                {
+                    continue;
+                }
+                self.last_echo = Some(std::time::Instant::now());
+                return Ok((1, DETECT.to_vec()));
+            }
+            if !b.starts_with(&[0xff, 0x5a]) {
+                return Err(-2);
+            }
+            if b.len() < 9 {
+                return Ok((0, vec![]));
+            }
+            let n = word(&b[2..]);
+            if n < 9 || n == 10 || checksum(&b[..9]) != 0 {
+                return Err(-2);
+            }
+            if b.len() < n {
+                return Ok((0, vec![]));
+            }
+            if checksum(&b[9..n]) != 0 {
+                return Err(-2);
+            }
+            let frame: Vec<_> = self.pending.drain(..n).collect();
+            match frame[4] {
+                0x80 if n > 10 => return Ok((2, self.syn(&frame)?)),
+                0x40 if self.written => {
+                    let peer = self.offer.as_ref().ok_or(-4)?;
+                    let seq = peer.bytes[5];
+                    let bare = n == 9 && frame[7] == 0 && frame[5] == seq;
+                    let data =
+                        n > 10 && frame[7] == peer.control && frame[5] == seq.wrapping_add(1);
+                    if frame[6] != self.sequence || !(bare || data) {
+                        return Err(-4);
+                    }
+                    // This event permits no application traffic. Stop before identification.
+                    return Ok((3, vec![]));
+                }
+                _ => return Err(-4),
+            }
+        }
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn hp_begin(g: u32) -> bool {
+    if g == 0 {
+        return false;
+    }
+    let Ok(mut guard) = ACTIVE.lock() else {
+        return false;
+    };
+    if guard.is_some() {
+        return false;
+    }
+    *guard = Some(Link {
+        generation: g,
+        pending: vec![],
+        offer: None,
+        sequence: 99,
+        last_echo: None,
+        written: false,
+    });
+    true
+}
+#[no_mangle]
+pub extern "C" fn hp_end(g: u32) {
+    if let Ok(mut guard) = ACTIVE.lock() {
+        if guard.as_ref().is_some_and(|v| v.generation == g) {
+            *guard = None;
+        }
+    }
+}
+/// Caller owns non-overlapping buffers throughout this synchronous call.
+/// A zero length input after a reply means the transport finished writing it.
+#[no_mangle]
+pub unsafe extern "C" fn hp_ingest(
+    g: u32,
+    input: *const u8,
+    n: usize,
+    out: *mut u8,
+    capacity: usize,
+) -> i32 {
+    if n > MAX || (n > 0 && input.is_null()) || out.is_null() || capacity < MAX + 1 {
+        return -2;
+    }
+    let Ok(mut guard) = ACTIVE.lock() else {
+        return -1;
+    };
+    let Some(link) = guard.as_mut().filter(|l| l.generation == g) else {
+        return -1;
+    };
+    // Bytes already queued before the write cannot acknowledge that write.
+    if n == 0 && link.offer.is_some() && link.pending.is_empty() {
+        link.written = true;
+    }
+    let bytes = if n == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(input, n)
+    };
+    match link.next(bytes) {
+        Ok((code, data)) => {
+            *out = code as u8;
+            std::ptr::copy_nonoverlapping(data.as_ptr(), out.add(1), data.len());
+            if code == 3 {
+                *guard = None;
+            }
+            data.len() as i32 + 1
+        }
+        Err(e) => {
+            *guard = None;
+            e
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn hp_avcc_matches(data: *const u8, n: usize, w: u32, h: u32) -> bool {
+    !data.is_null()
+        && n > 0
+        && n <= MAX
+        && h264::avcc_dimensions(std::slice::from_raw_parts(data, n)) == Some((w, h))
+}

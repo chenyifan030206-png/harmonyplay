@@ -1,0 +1,6 @@
+# 对应源码和许可
+
+- [HyperCar .699](https://github.com/fw867/hypercar/tree/7cedbc82472d970ce42202c85f46a423f4e27489) 按 [GPLv3](../../native/hypercar-core/COPYING) 使用。2026-12-21 的 HarmonyPlay 移植修改包括链路状态机、授权提供方接口和配对验证，详见 [源码映射](SOURCE_MAP.md)。对应 Rust、ArkTS、C++、清单、资源和构建脚本位于同一提交的 [native/hypercar-core](../../native/hypercar-core) 和 [apps/harmonyplay-native](../../apps/harmonyplay-native)。本次新增的组合工程按 GPL-3.0 交付，保留各第三方原许可及声明。新工程范围外的历史文件继续遵循各自权利说明。
+- [StarPivot](https://github.com/XiotenStellar67/StarPivot/tree/e2400995fa936f162b0f5d321e406d4da8d095c5) 的 HDC 帧处理派生代码保留 [MIT 原文](../../third_party/starpivot/LICENSE)。Copyright (c) 2026 天狼星蚀 (XiotenStellar67)。
+- [包内许可目录](../../apps/harmonyplay-native/entry/src/main/resources/rawfile/licenses) 包括 GPLv3、StarPivot MIT、Rust 1.90.0 标准库、OHOS libc++ 和 libc++abi 的 LLVM 许可及 Cargo 构建依赖许可。版本、来源与校验值见 [Cargo.lock](../../native/hypercar-core/Cargo.lock)。OHPM 只引用本地 N-API 声明包。
+- 未引入上游 Android APK、StarPivot 工具箱、配对材料、设备私钥、Apple 身份、个人签名或原始日志。开源代码许可不授予车机平台身份、认证或分发资格。
