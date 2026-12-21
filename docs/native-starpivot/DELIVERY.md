@@ -2,12 +2,12 @@
 
 **BLOCKED_SIGNING · IMPLEMENTED_NOT_DEVICE_VERIFIED**。工程已编译、链接和打包。当前没有可直接安装的签名包，未确认车端投送结果。未执行设备、模拟器、实车或额外运行测试，未上传 AppTest，未合并或发行。
 
-[唯一未签名 Release APP](artifacts/HarmonyPlay-300-BLOCKED-unsigned.app) · 2,178,511 字节
+[唯一未签名 Release APP](artifacts/HarmonyPlay-300-BLOCKED-unsigned.app) · 2,185,521 字节
 
 | 对象 | SHA-256 |
 |---|---|
-| APP | `084573b8ec0981daf5d821271a3e4d5bf6744b34c5f73782e435c3371d593db3` |
-| 内含 entry-default.hap | `fd9841eaeab76cd84e8a1c2b81db1fdf3b30e192a0d78dd5b9da9caada0e0174` |
+| APP | `cfe148eb988650b29467912ef6d181c3ad0112e8f61ffc7e4267d43085588646` |
+| 内含 entry-default.hap | `11d0080c5d7965011a1a0bd6a47800437a70c0b0349bc8fa726ebcdf669c0d34` |
 
 对应 Git 提交为最后一次更新此 APP 的提交，可运行 `git log -1 --format=%H -- docs/native-starpivot/artifacts/HarmonyPlay-300-BLOCKED-unsigned.app`。完整 SHA 同时记录在 Draft PR。源码由暂存索引导出到独立短路径，构建后逐文件比对，只有 OHPM 重写的锁文件有 CRLF 与 LF 差异。
 
@@ -15,7 +15,7 @@
 
 | 功能 | 交付状态 |
 |---|---|
-| 系统配对目标选择、保存、手动连接及重连、取消和退后台释放 | IMPLEMENTED_NOT_DEVICE_VERIFIED |
+| 选车与保存、单图识别本机蓝牙地址、绑定后一键发起连接、取消和退后台释放 | IMPLEMENTED_NOT_DEVICE_VERIFIED |
 | 安全 RFCOMM 入站、被动 Detect、SYN 和链路 ACK | IMPLEMENTED_NOT_DEVICE_VERIFIED，仅链路层。IDC23 与 MGU 共用此路径 |
 | 本机 HDC 单次授权与只读网络快照、日志滚动和导出 | IMPLEMENTED_NOT_DEVICE_VERIFIED |
 | WLAN 本机地址、路由和指定网络绑定读回 | IMPLEMENTED_NOT_DEVICE_VERIFIED，未证实远端可达或解决旧 ENETUNREACH |

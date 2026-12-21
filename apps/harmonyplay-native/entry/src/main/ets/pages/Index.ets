@@ -4,6 +4,7 @@ import { petalMaps } from '@kit.MapKit'
 import { picker } from '@kit.CoreFileKit'
 import { session, describe, errorCode } from '../session/CarSessionCoordinator'
 import { Car, paired } from '../platform/BluetoothTransport'
+import { bindingExists, phoneAddress, pickPhoneAddress } from '../platform/PhoneIdentity'
 import { network } from '../platform/WifiLeaseManager'
 import { localMedia } from '../media/LocalMedia'
 import { journal, exportReport } from '../diagnostics/GateLog'
@@ -16,6 +17,10 @@ struct Index {
   @State private playback:boolean=false
   @State private localAddress:string=''
   @State private pairingCode:string=''
+  @State private editing:boolean=true
+  @State private reading:boolean=false
+  @State private registered:boolean=false
+  @State private addressHint:string=''
   @State private active:boolean=false
   @State private scanning:boolean=false
   @State private selected:string=''
@@ -47,8 +52,14 @@ struct Index {
       this.profile=String(this.prefs.getSync('hardware',''))
       if (this.selected) this.name=String(this.prefs.getSync('label','上次选择的车机'))
     } catch {this.notice='无法读取选车偏好'}
+    this.refreshBinding()
+    this.editing=!this.configured()
+    if (!this.editing) this.detail='打开蓝牙和 WLAN，点连接后请在车机上发起连接。'
     session.attach((stage:string,detail:string,active:boolean) => {
       this.active=active
+      if (!active || stage==='WIFI_IAP_VERIFIED') this.refreshBinding()
+      if (stage==='PAIR_CODE_REQUIRED') this.registered=false
+      if (stage==='UNPAIRED' || stage==='IDENTITY_REQUIRED' || stage==='PIN_MISMATCH') this.editing=true
       this.phase=stage
       this.detail=detail
     })
@@ -56,9 +67,36 @@ struct Index {
   }
   aboutToDisappear():void {
     this.viewEpoch++
+    this.pairingCode=''
     session.detach()
     localMedia.detach()
     hdc.cancel()
+  }
+  private configured():boolean {
+    return !!this.selected && ['IDC23','MGU'].includes(this.profile) && !!phoneAddress(this.localAddress)
+  }
+  private refreshBinding():void {
+    try { this.registered=bindingExists(this.context().filesDir,this.selected) }
+    catch { this.registered=false;this.notice='无法读取本地绑定状态，请检查应用存储与系统加密能力' }
+    if (this.registered) this.pairingCode=''
+  }
+  private async recognize():Promise<void> {
+    if (this.active || this.reading || this.scanning) return
+    const epoch=++this.viewEpoch
+    this.reading=true
+    this.addressHint=''
+    try {
+      const addr=await pickPhoneAddress()
+      if (epoch!==this.viewEpoch) return
+      if (!addr) {
+        this.addressHint='未取得唯一蓝牙地址，原值未改。请仅截取蓝牙地址一栏，或手动粘贴。'
+        return
+      }
+      this.localAddress=addr
+      this.addressHint='已识别，请核对地址后再连接。'
+    } catch {
+      if (epoch===this.viewEpoch) this.addressHint='选图取消或识别不可用，原值未改。可手动粘贴。'
+    } finally { this.reading=false }
   }
   private remember():void {
     try {
@@ -87,14 +125,18 @@ struct Index {
     if(this.active) { session.stop();return }
     if (!this.selected) {this.choose();return}
     if (!['IDC23','MGU'].includes(this.profile)) { this.detail='请先选择车机硬件档案';return }
-    const addr=this.localAddress.trim().toUpperCase()
-    if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(addr)) {this.detail='请核对本机蓝牙地址';return}
-    if (this.pairingCode.length>0 && !/^[0-9]{4,16}$/.test(this.pairingCode)) {this.detail='请核对授权配对码';return}
+    const addr=phoneAddress(this.localAddress)
+    if (!addr) {this.editing=true;this.addressHint='请核对本机蓝牙地址';return}
+    if (!this.registered && !/^[0-9]{4,16}$/.test(this.pairingCode)) {this.detail='请输入 4–16 位授权配对码';return}
+    this.localAddress=addr
+    this.editing=false
+    this.addressHint=''
+    const code=this.registered?'':this.pairingCode
+    this.pairingCode=''
     try {
       this.prefs?.putSync('ownBt',addr)
       this.prefs?.flush().catch(()=>{this.notice='本机地址未保存'})
-      session.connect(this.context(),new Car(this.selected,this.name),this.profile,(this.mirror?1:0)+(this.playback?2:0),addr,this.pairingCode)
-      this.pairingCode=''
+      session.connect(this.context(),new Car(this.selected,this.name),this.profile,(this.mirror?1:0)+(this.playback?2:0),addr,code)
     }
     catch { this.detail='无法建立本轮记录，未发起连接' }
   }
@@ -133,37 +175,55 @@ struct Index {
     Column({space:14}) {
       Text('我的车机').fontSize(15).fontColor('#B2CCC8')
       Text(this.name || '尚未选择').fontSize(29).fontWeight(FontWeight.Bold).fontColor(Color.White).maxLines(2)
-      Button(this.choices.length?'取消选择':(this.selected?'更换车机':'选择已配对车机')).backgroundColor('#29484B')
-        .enabled(!this.active && !this.scanning).onClick(()=>{if(this.choices.length)this.choices=[];else this.choose()})
-      ForEach(this.choices,(item:Car)=>{
-        Button(item.name).width('100%').backgroundColor('#304F50').onClick(()=>{
-          this.selected=item.id
-          this.name=item.name
-          this.profile=''
-          this.choices=[]
-          this.remember()
-        })
-      },(item:Car)=>item.id)
-      Row({space:8}) {
-        ForEach(['IDC23','MGU'],(item:string)=>{
-          Button(item==='IDC23'?'IDC23 · ID9':'MGU · ID7–8.5').layoutWeight(1).fontSize(14)
-            .backgroundColor(this.profile===item?'#A6ECDC':'#27484C')
-            .fontColor(this.profile===item?'#102B2D':'#E0F5F2')
-            .enabled(!this.active && this.selected.length>0)
-            .onClick(()=>{this.profile=item;this.remember()})
-        })
-      }.width('100%')
-      Text('本机蓝牙地址 · 请按系统信息填写本人手机地址').fontSize(14).fontColor('#B2CCC8')
-      TextInput({text:this.localAddress,placeholder:'本机蓝牙地址（冒号分隔）'}).enabled(!this.active)
-        .onChange((v:string)=>{this.localAddress=v})
-      TextInput({text:this.pairingCode,placeholder:'首次 AirPlay 注册码 · 已绑定留空'}).type(InputType.Password)
-        .enabled(!this.active).maxLength(16).onChange((v:string)=>{this.pairingCode=v})
+      if (!this.active && this.editing) {
+        Button(this.choices.length?'取消选择':(this.selected?'更换车机':'选择已配对车机')).backgroundColor('#29484B')
+          .enabled(!this.active && !this.scanning && !this.reading).onClick(()=>{if(this.choices.length)this.choices=[];else this.choose()})
+        ForEach(this.choices,(item:Car)=>{
+          Button(item.name).width('100%').backgroundColor('#304F50').onClick(()=>{
+            if (this.selected!==item.id) this.profile=''
+            this.pairingCode=''
+            this.selected=item.id
+            this.name=item.name
+            this.refreshBinding()
+            this.choices=[]
+            this.remember()
+          })
+        },(item:Car)=>item.id)
+        Row({space:8}) {
+          ForEach(['IDC23','MGU'],(item:string)=>{
+            Button(item==='IDC23'?'IDC23 · ID9':'MGU · ID7–8.5').layoutWeight(1).fontSize(14)
+              .backgroundColor(this.profile===item?'#A6ECDC':'#27484C')
+              .fontColor(this.profile===item?'#102B2D':'#E0F5F2')
+              .enabled(!this.active && this.selected.length>0)
+              .onClick(()=>{this.profile=item;this.remember()})
+          })
+        }.width('100%')
+        Text('首次设置 · 从手机系统信息中截取“蓝牙地址”一栏，仅在本机识别。').fontSize(14).fontColor('#B2CCC8')
+        Button(this.reading?'正在识别…':'从截图识别蓝牙地址').width('100%').backgroundColor('#285A63')
+          .enabled(!this.reading && !this.scanning && !this.choices.length).onClick(()=>this.recognize())
+        TextInput({text:this.localAddress,placeholder:'或粘贴本机蓝牙地址'}).enabled(!this.reading).maxLength(80)
+          .onChange((v:string)=>{this.localAddress=v;this.addressHint=''})
+        if (this.addressHint) { Text(this.addressHint).fontColor('#FFD4A5').fontSize(14) }
+      } else {
+        Row({space:8}) {
+          Text(this.profile+'  ·  本机蓝牙 …'+this.localAddress.slice(-5)).fontColor('#B2CCC8').layoutWeight(1)
+          if (!this.active) {
+            Button('修改配置').backgroundColor('#29484B').onClick(()=>{this.editing=true})
+          }
+        }.width('100%')
+      }
+      if (!this.active && this.selected && !this.registered && !this.choices.length) {
+        TextInput({text:this.pairingCode,placeholder:'首次 AirPlay 配对码（4–16 位数字）'}).type(InputType.NUMBER_PASSWORD)
+          .enableAutoFill(false).maxLength(16).onChange((v:string)=>{this.pairingCode=v})
+      }
       Text(this.phase).fontSize(13).fontColor('#92E2CF')
       Text(this.detail).fontSize(16).fontColor(Color.White).lineHeight(24)
-      Button(this.active?'断开':(this.phase==='IDLE'?'连接车机':'重新连接'))
-        .width('100%').height(56).fontSize(20).fontWeight(FontWeight.Bold)
-        .backgroundColor(this.active?'#FFD0C8':'#8FF1D3').fontColor('#122B2E')
-        .enabled(!this.scanning && !this.choices.length).onClick(()=>this.connect())
+      if (this.selected) {
+        Button(this.active?'断开':(this.registered?'一键连接':'配对并连接'))
+          .width('100%').height(56).fontSize(20).fontWeight(FontWeight.Bold)
+          .backgroundColor(this.active?'#FFD0C8':'#8FF1D3').fontColor('#122B2E')
+          .enabled(!this.reading && !this.scanning && !this.choices.length).onClick(()=>this.connect())
+      }
       Text('仅连接本人授权车机。配对码不保存，验签失败会停止。')
         .fontSize(14).lineHeight(21).fontColor('#FFD4A5')
     }.width('100%').padding(20).alignItems(HorizontalAlign.Start).backgroundColor('#183538').borderRadius(24)

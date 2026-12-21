@@ -34,3 +34,9 @@
 冻结 [e2400995fa936f162b0f5d321e406d4da8d095c5](https://github.com/XiotenStellar67/StarPivot/tree/e2400995fa936f162b0f5d321e406d4da8d095c5)。从 starpivot_common/src/main/ets/common/LocalHdc.ets 取帧、消息、文本和公钥格式。新实现限制为回环、一次授权读取、HUKS 签名、限长和超时。未复制测试 worker、共享凭据、端口发现、HTTP 服务或通用 shell。
 
 Gateway.ets:241、ApiServer.ets:884–910 和 1224、AuthGrants.ets:30、116–141 与两份接口说明共同确定授权边界。独立星枢的 ping、broker 和令牌不能替代 net_read。本工程直接用内置客户端，不使用外部星枢 API。
+
+## 手机端首次配置与重连
+
+[PhoneIdentity.ets](../../apps/harmonyplay-native/entry/src/main/ets/platform/PhoneIdentity.ets) 使用系统单图选择器和 CoreVisionKit，按蓝牙地址标签及相邻字段提取地址。当前 SDK 26.0.1.130 的公开 @ohos.bluetooth.connection 提供本机名称和远端配对标识，未找到普通应用直接读取本机经典蓝牙地址的接口。HDC 仅用于网络只读诊断。
+
+[Index.ets](../../apps/harmonyplay-native/entry/src/main/ets/pages/Index.ets) 按 engine.rs 的目标摘要查找绑定文件，仅用于决定是否展示配对码。实际连接仍由 CarSessionCoordinator 核对系统配对、等待目标 RFCOMM 接入，由 engine.rs 检查绑定签名和上下文。
