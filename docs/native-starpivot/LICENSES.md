@@ -4,3 +4,5 @@
 - [StarPivot](https://github.com/XiotenStellar67/StarPivot/tree/e2400995fa936f162b0f5d321e406d4da8d095c5) 的 HDC 帧处理派生代码保留 [MIT 原文](../../third_party/starpivot/LICENSE)。Copyright (c) 2026 天狼星蚀 (XiotenStellar67)。
 - [包内许可目录](../../apps/harmonyplay-native/entry/src/main/resources/rawfile/licenses) 包括 GPLv3、StarPivot MIT、Rust 1.90.0 标准库、OHOS libc++ 和 libc++abi 的 LLVM 许可及 Cargo 构建依赖许可。版本、来源与校验值见 [Cargo.lock](../../native/hypercar-core/Cargo.lock)。OHPM 只引用本地 N-API 声明包。
 - 未引入上游 Android APK、StarPivot 工具箱、配对材料、设备私钥、Apple 身份、个人签名或原始日志。开源代码许可不授予车机平台身份、认证或分发资格。
+
+新增配对与验签实现源自同一 GPLv3 基线的 srp6a.rs、pairing.rs、Mfi3AccessoryVerifier.kt、Mfi3CertificateEncoding.kt、Iap2SenderSession.kt 和 WifiIap2Protocol.kt。RustCrypto、CMS、X.509、RSA、P-256 及大整数依赖的许可随包附在 cargo.txt。两组公开附件 CA 取自[固定资源目录](https://github.com/fw867/hypercar/tree/7cedbc82472d970ce42202c85f46a423f4e27489/app/src/main/resources/io/github/hypercar/iap2)，仅用作签发者校验，来源见上游 Mfi3AccessoryVerifier.kt 注释。它们不提供发送端身份或签名能力。

@@ -1,5 +1,4 @@
-//! Transport for the in-process, authorized iAP2 implementation. Nothing registers
-//! an engine in the unsigned build. Never expose registration through N-API.
+//! In-process accessory engine with bounded Bluetooth I/O.
 use crate::{
     runtime::{self, Handoff},
     Link, MAX,
@@ -8,7 +7,7 @@ use std::{
     ffi::{c_char, CStr},
     sync::{
         mpsc::{sync_channel, Receiver, SyncSender, TryRecvError},
-        Mutex, OnceLock,
+        Mutex,
     },
     thread,
     time::Duration,
@@ -18,21 +17,19 @@ pub struct Negotiation {
     pub generation: u32,
     pub target: String,
     pub profile: String,
+    pub local: String,
+    pub code: zeroize::Zeroizing<Vec<u8>>,
+    pub dir: std::path::PathBuf,
     pub syn: Vec<u8>,
     pub syn_ack: Vec<u8>,
     pub ack: Vec<u8>,
     pub remainder: Vec<u8>,
 }
-pub type Engine = fn(Negotiation, &BluetoothIo) -> Result<Handoff, String>;
-static ENGINE: OnceLock<Engine> = OnceLock::new();
-pub fn register(engine: Engine) -> Result<(), Engine> {
-    ENGINE.set(engine)
-}
-
 enum Request {
     Read,
     Write(Vec<u8>),
     Complete(Box<Handoff>),
+    Failed(i32),
 }
 struct Exchange {
     g: u32,
@@ -69,10 +66,14 @@ pub(crate) fn cancel(g: u32) {
     }
 }
 #[no_mangle]
-unsafe extern "C" fn hp_auth_start(g: u32, target: *const c_char, profile: *const c_char) -> bool {
-    let Some(engine) = ENGINE.get().copied() else {
-        return false;
-    };
+unsafe extern "C" fn hp_auth_start(
+    g: u32,
+    target: *const c_char,
+    profile: *const c_char,
+    local: *const c_char,
+    code: *const c_char,
+    dir: *const c_char,
+) -> bool {
     let mut active = crate::ACTIVE.lock().unwrap();
     if !active
         .as_ref()
@@ -99,11 +100,15 @@ unsafe extern "C" fn hp_auth_start(g: u32, target: *const c_char, profile: *cons
         generation: g,
         target: target.clone(),
         profile: profile.clone(),
+        local: CStr::from_ptr(local).to_string_lossy().into_owned(),
+        code: zeroize::Zeroizing::new(CStr::from_ptr(code).to_bytes().to_vec()),
+        dir: CStr::from_ptr(dir).to_string_lossy().into_owned().into(),
         syn: offer.bytes,
         syn_ack: offer.reply,
         ack,
         remainder: pending,
     };
+    runtime::activate(g);
     let (to_ui, rx) = sync_channel(1);
     let (tx, to_worker) = sync_channel(1);
     if thread::Builder::new()
@@ -113,7 +118,21 @@ unsafe extern "C" fn hp_auth_start(g: u32, target: *const c_char, profile: *cons
                 tx: to_ui,
                 rx: to_worker,
             };
-            if let Ok(h) = engine(n, &io) {
+            let outcome = crate::engine::start(n, &io);
+            if let Err(reason) = &outcome {
+                let code = match reason.as_str() {
+                    "HUKS" => -2,
+                    "certificate" => -3,
+                    "challenge" => -4,
+                    "pair code required" => -5,
+                    "binding verification" | "key mismatch" => -6,
+                    "unsupported network" => -7,
+                    "identity" => -8,
+                    _ => -1,
+                };
+                let _ = io.tx.send(Request::Failed(code));
+            }
+            if let Ok(h) = outcome {
                 if h.generation == g
                     && h.target == target
                     && h.profile == profile
@@ -180,6 +199,7 @@ unsafe extern "C" fn hp_auth_step(
             std::ptr::copy_nonoverlapping(data.as_ptr(), out.add(1), data.len());
             return (data.len() + 1) as i32;
         }
+        Ok(Request::Failed(code)) => return code,
         Ok(Request::Complete(h)) => {
             *guard = None;
             if runtime::offer(*h).is_err() {

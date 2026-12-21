@@ -14,6 +14,8 @@ import { hdc } from '../privilege/LocalHdc'
 struct Index {
   @State private mirror:boolean=false
   @State private playback:boolean=false
+  @State private localAddress:string=''
+  @State private pairingCode:string=''
   @State private active:boolean=false
   @State private scanning:boolean=false
   @State private selected:string=''
@@ -40,6 +42,7 @@ struct Index {
   aboutToAppear():void {
     try {
       this.prefs=preferences.getPreferencesSync(this.context(),{name:'hp_car'})
+      this.localAddress=String(this.prefs.getSync('ownBt',''))
       this.selected=String(this.prefs.getSync('car',''))
       this.profile=String(this.prefs.getSync('hardware',''))
       if (this.selected) this.name=String(this.prefs.getSync('label','上次选择的车机'))
@@ -84,7 +87,15 @@ struct Index {
     if(this.active) { session.stop();return }
     if (!this.selected) {this.choose();return}
     if (!['IDC23','MGU'].includes(this.profile)) { this.detail='请先选择车机硬件档案';return }
-    try {session.connect(this.context(),new Car(this.selected,this.name),this.profile,(this.mirror?1:0)+(this.playback?2:0))}
+    const addr=this.localAddress.trim().toUpperCase()
+    if (!/^([0-9A-F]{2}:){5}[0-9A-F]{2}$/.test(addr)) {this.detail='请核对本机蓝牙地址';return}
+    if (this.pairingCode.length>0 && !/^[0-9]{4,16}$/.test(this.pairingCode)) {this.detail='请核对授权配对码';return}
+    try {
+      this.prefs?.putSync('ownBt',addr)
+      this.prefs?.flush().catch(()=>{this.notice='本机地址未保存'})
+      session.connect(this.context(),new Car(this.selected,this.name),this.profile,(this.mirror?1:0)+(this.playback?2:0),addr,this.pairingCode)
+      this.pairingCode=''
+    }
     catch { this.detail='无法建立本轮记录，未发起连接' }
   }
   private async openApp(map:boolean):Promise<void> {
@@ -142,13 +153,18 @@ struct Index {
             .onClick(()=>{this.profile=item;this.remember()})
         })
       }.width('100%')
+      Text('本机蓝牙地址 · 请按系统信息填写本人手机地址').fontSize(14).fontColor('#B2CCC8')
+      TextInput({text:this.localAddress,placeholder:'本机蓝牙地址（冒号分隔）'}).enabled(!this.active)
+        .onChange((v:string)=>{this.localAddress=v})
+      TextInput({text:this.pairingCode,placeholder:'首次 AirPlay 注册码 · 已绑定留空'}).type(InputType.Password)
+        .enabled(!this.active).maxLength(16).onChange((v:string)=>{this.pairingCode=v})
       Text(this.phase).fontSize(13).fontColor('#92E2CF')
       Text(this.detail).fontSize(16).fontColor(Color.White).lineHeight(24)
       Button(this.active?'断开':(this.phase==='IDLE'?'连接车机':'重新连接'))
         .width('100%').height(56).fontSize(20).fontWeight(FontWeight.Bold)
         .backgroundColor(this.active?'#FFD0C8':'#8FF1D3').fontColor('#122B2E')
         .enabled(!this.scanning && !this.choices.length).onClick(()=>this.connect())
-      Text('此构建缺少授权会话组件。蓝牙协商后会停止，无法向车机投送。')
+      Text('仅连接本人授权车机。配对码不保存，验签失败会停止。')
         .fontSize(14).lineHeight(21).fontColor('#FFD4A5')
     }.width('100%').padding(20).alignItems(HorizontalAlign.Start).backgroundColor('#183538').borderRadius(24)
   }

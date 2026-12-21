@@ -2,7 +2,7 @@
 
 核查基线为 [fw867/hypercar 7cedbc82472d970ce42202c85f46a423f4e27489](https://github.com/fw867/hypercar/tree/7cedbc82472d970ce42202c85f46a423f4e27489)。复核覆盖仓库内 Kotlin、Rust、资源、构建和协议资料，按蓝牙、Wi-Fi、控制会话及媒体放行追踪调用和失败分支。本文是源码结论，未运行上游或本应用。
 
-**修正上次判断**。上游有实际的附件验签实现和控制器身份管理代码。未发现源码需要向外部索取一个名叫 AuthorizedProvider 的服务，也没有依据断定鸿蒙无法实现这些算法。这个名称来自 HarmonyPlay 的隔离接口。当前 BLOCKED_AUTH_PROVIDER 指本工程缺少按规范可接入的原生认证实现与授权身份来源，不能由安装包签名、HDC 授权或系统蓝牙配对代替。
+**修正上次判断**。上游有实际的附件验签实现和控制器身份管理代码。未发现源码需要向外部索取一个名叫 AuthorizedProvider 的服务，也没有依据断定鸿蒙无法实现这些算法。这个名称来自 HarmonyPlay 的隔离接口。本次已通过鸿蒙 HUKS、RustCrypto 和原生蓝牙实现该接口。系统蓝牙配对、应用包签名和车机协议认证分别核对。
 
 ## 谁向谁证明什么
 
@@ -17,10 +17,17 @@
 
 - 上游 Java 证书工厂、PKIX 策略、BouncyCastle 解析兼容、JNI 回调、Android 服务和 Network 对象不能直接在 ArkTS/NDK 运行。验签原理可以移植，但必须提供等价的证书解析、信任资源来源与使用许可、密钥保护、配对注册及错误处理。未发现必须由手机持有附件私钥的依据。
 - [airplay.rs 第 5722–5743 行](https://github.com/fw867/hypercar/blob/7cedbc82472d970ce42202c85f46a423f4e27489/rust-core/src/airplay.rs#L5722-L5743) 的 SETUP 固定声明 iPhone16,1、iPhone OS、17.5.1 和特定构建号。按[执行规范](EXECUTION_SPEC_CN.md)不能在鸿蒙冒用这些声明。当前请求使用 HarmonyPlay、HarmonyOS 及交接方提供的合法标识和版本，不预设车机会接受。GPL 源码许可无法证明拥有发送端平台授权。
-- 本次采用已登记接收端、强制验签与 SAP 的保守子集。缺少初次 Pair-Setup 注册、可信接收端绑定和附件校验的鸿蒙实现。对未提供 SAP 的设备会停止，不能当成已完整适配 ID9/MGU。没有把回调改成恒真或导入任何第三方凭据。
+- 上游采用固定 SRP 配对码。本工程由车主在首次注册时输入获授权的配对码，不尝试默认值。控制器标识从本应用 HUKS 公钥派生。本机蓝牙地址由用户按系统信息填写，格式校验不能证明地址属于本机。上游的合成有线标识没有进入 4300，本应用只声明无线组。
 
-## 本包的实际阻塞点
+## 鸿蒙调用链
 
-[BluetoothTransport.ets 第 93–94 行](../../apps/harmonyplay-native/entry/src/main/ets/platform/BluetoothTransport.ets#L93-L94) 在真实链路 ACK 后调用 authStart。[accessory.rs 第 28、72–75 行](../../native/hypercar-core/src/accessory.rs#L28-L75) 的进程内引擎没有注册实现，故返回 BLOCKED_AUTH_PROVIDER。这个接口只能由一同编译的 Rust 实现注册，不能在设置中开启。携带数据的 ACK 和已合并字节保留给引擎，SPP 分段写完成才通知引擎。
+1. [BluetoothTransport.ets](../../apps/harmonyplay-native/entry/src/main/ets/platform/BluetoothTransport.ets#L93) 只接受用户选中的系统配对设备。链路 ACK、合并载荷和剩余字节经 [accessory.rs](../../native/hypercar-core/src/accessory.rs#L121) 直接交给 [engine.rs](../../native/hypercar-core/src/engine.rs#L190)。已删除等待外部注册的入口。工作线程与 ArkTS 通过有界通道交接，SPP 全部分段写完才推进发送状态。
+2. [iap.rs](../../native/hypercar-core/src/iap.rs#L361) 按控制版本进入识别或 AA00。AA06 触发重新取证。证书通过后才生成本轮随机挑战，AA02 写完成后计时。AA03 验签通过才允许 AA05，失败即关闭，不复用其他轮次的证书验证结论。解析 5703、4301 的热点、接收端标识、端口、地址及可选公钥。SSID 和密码仅用于当前候选网络。
+3. [certificate.rs](../../native/hypercar-core/src/certificate.rs#L182) 解析 DER 或 CMS，选择唯一非 CA 附件证书。核对 IPA_、签发日期、有效期策略、用途、未知关键扩展和 MFi 3 能力扩展。仅信任冻结版本两份公开签发者集合的直接签名。EC 使用 P-256，RSA 按旧 iAP 策略检查签发日。兼容上游限定的旧能力字段和缺少正数前缀的 ECDSA 签名，仍对原证书正文验签。没有引入 Android 的通用证书路径构建或任意 ASN.1 修复。
+4. [identity.cpp](../../apps/harmonyplay-native/entry/src/main/cpp/identity.cpp#L30) 生成或打开 HarmonyPlay.Controller.v1。仅使用 Ed25519 公钥和签名，Rust 在发送前复验本机签名。HUKS 拒绝、格式不符或已绑定密钥丢失时停止。不会从 Android 复制私钥。
+5. [session.rs](../../native/hypercar-core/src/session.rs#L144) 对无绑定目标执行 Pair-Setup M1–M6。[srp6a.rs](../../native/hypercar-core/src/srp6a.rs) 和 [M6 验证](../../native/hypercar-core/src/session.rs#L504) 核对服务器证明、加密信封及签名。随后首次和重连均执行 Pair-Verify M1–M4，核对 4301 中声明的公钥、接收端 ID 和 M2 签名。M4 后在原 TCP 切换加密，再核对 SAP 证书及公钥交换签名。绑定冲突时没有自动重注册路径。
+6. [rtsp.rs](../../native/hypercar-core/src/rtsp.rs#L740) 通过控制与事件通道收取 iAPSendMessage。若车机未主动发 SYN，在主屏 SETUP 后发 Detect。Wi-Fi iAP2 使用独立的序号、分片、挑战、签名和写完成状态，要求与蓝牙、SAP 为同一附件公钥。等待 RTSP 消息应答、资源和流协商。随后 [engine.rs](../../native/hypercar-core/src/engine.rs#L76) 用 HUKS 签名绑定记录并在应用私有目录原子改名。已绑定目标读取时检查签名、目标、地址、接收端标识和附件公钥。媒体发送还需本轮授权和有效网络租约。
 
-只有同一轮、同一配对目标和档案的真实结果才可进入 [runtime.rs](../../native/hypercar-core/src/runtime.rs) 的一次性交接。之后 [rtsp.rs](../../native/hypercar-core/src/rtsp.rs#L726-L733) 调用 [session.rs](../../native/hypercar-core/src/session.rs#L138) 在原连接上核对 M2、M4 和 SAP。Wi-Fi iAP2 收发委托同一授权方，完成媒体授权、资源协商和流端口核对后才启动采集。无实现时既没有可用热点凭据，也不会开车机网络、采集或发送。单独配置 APP 签名无法消除上述阻塞。
+## 适配范围
+
+本次保留上轮强制 SAP，且要求 Wi-Fi iAP2 独立完成证明。未提供 SAP、无线附件认证静默、不同链路用不同附件公钥、要求额外双向认证、无有效 4301 目标或仅支持不兼容热点安全类型时会停止。上游部分 BMW 档案使用不同顺序或认证组合。未启用历史绑定迁移或兼容降级。未验证具体车辆能否提供用户可获得的配对码，也未证明车机会接受 HarmonyOS 的真实身份声明。

@@ -6,7 +6,7 @@ extern "C" bool hp_begin(uint32_t);
 extern "C" void hp_end(uint32_t);
 extern "C" int hp_ingest(uint32_t, const uint8_t *, size_t, uint8_t *, size_t);
 
-extern "C" bool hp_auth_start(uint32_t, const char *, const char *);
+extern "C" bool hp_auth_start(uint32_t, const char *, const char *, const char *, const char *, const char *);
 extern "C" int hp_auth_step(uint32_t, const uint8_t *, size_t, uint8_t *, size_t);
 extern "C" bool hp_credentials(uint32_t, const char *, const char *, uint8_t *, size_t);
 extern "C" bool hp_run(uint32_t, int, const char *, uint32_t);
@@ -43,7 +43,16 @@ napi_value Link(napi_env e, napi_callback_info info) {
     int n = (reinterpret_cast<uintptr_t>(op) == 3 ? hp_auth_step : hp_ingest)(
         gen, static_cast<uint8_t *>(input), len, response.data(), response.size());
     if (n < 1 && reinterpret_cast<uintptr_t>(op) == 3) {
-        napi_throw_error(e, nullptr, "ACCESSORY_REJECTED");
+        static const char *errors[] = {"",
+                                       "ACCESSORY_REJECTED",
+                                       "HUKS_FAILED",
+                                       "CERT_REJECTED",
+                                       "CHALLENGE_REJECTED",
+                                       "PAIR_CODE_REQUIRED",
+                                       "PIN_MISMATCH",
+                                       "WIFI_UNSUPPORTED",
+                                       "IDENTITY_REQUIRED"};
+        napi_throw_error(e, nullptr, errors[n >= -8 ? -n : 1]);
         return nullptr;
     }
     if (n < 1 || static_cast<size_t>(n) > response.size() ||
@@ -53,8 +62,8 @@ napi_value Link(napi_env e, napi_callback_info info) {
     return value;
 }
 napi_value Runtime(napi_env e, napi_callback_info info) {
-    napi_value args[4], result, part;
-    size_t n = 4;
+    napi_value args[6], result, part;
+    size_t n = 6;
     void *op = nullptr;
     uint32_t g, mode;
     int net;
@@ -71,10 +80,18 @@ napi_value Runtime(napi_env e, napi_callback_info info) {
     switch (reinterpret_cast<uintptr_t>(op)) {
     case 4:
     case 1: {
-        if (n != 3 || !read(1, first, sizeof(first)) || !read(2, second, sizeof(second)))
+        if (n != (reinterpret_cast<uintptr_t>(op) == 4 ? 6 : 3) || !read(1, first, sizeof(first)) ||
+            !read(2, second, sizeof(second)))
             return Fail(e);
         if (reinterpret_cast<uintptr_t>(op) == 4) {
-            napi_get_boolean(e, hp_auth_start(g, first, second), &result);
+            char addr[18]{}, code[33]{}, dir[512]{};
+            size_t len = 0;
+            if (!read(3, addr, sizeof(addr)) || !read(5, dir, sizeof(dir)) ||
+                napi_get_value_string_utf8(e, args[4], nullptr, 0, &len) != napi_ok ||
+                (len && !read(4, code, sizeof(code))))
+                return Fail(e);
+            napi_get_boolean(e, hp_auth_start(g, first, second, addr, code, dir), &result);
+            std::fill(std::begin(code), std::end(code), 0);
             return result;
         }
         std::array<uint8_t, 98> b{};

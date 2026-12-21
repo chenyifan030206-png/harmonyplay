@@ -23,9 +23,16 @@ export function describe(e:Error):string {
     case 'WIFI_OFF': return '请在系统设置中打开 WLAN'
     case 'UNPAIRED': return '请先在系统蓝牙设置中配对并重新选择车机'
     case 'BT_EOF': return '车机已关闭蓝牙链路'
+    case 'HUKS_FAILED': return '控制器密钥不可用，请核对设备密钥能力与首次配对码'
+    case 'CERT_REJECTED': return '附件证书链或证书策略校验失败'
+    case 'CHALLENGE_REJECTED': return '附件挑战超时或签名无效'
+    case 'PAIR_CODE_REQUIRED': return '首次注册需要本车授权配对码'
+    case 'PIN_MISMATCH': return '本车身份与已保存绑定不一致，已停止'
+    case 'WIFI_UNSUPPORTED': return '车机热点安全类型或参数不受支持'
+    case 'IDENTITY_REQUIRED': return '需要本机真实蓝牙地址'
     case 'ACCESSORY_REJECTED': return '附件验证或本轮交接失败，已断开'
     case 'IAP2_INVALID_FRAME': return '车机帧校验或协商失败'
-    case 'BLOCKED_AUTH_PROVIDER': return '链路已协商，缺少授权的原生会话组件，已断开'
+    case 'ACCESSORY_START_FAILED': return '未能启动本轮附件认证任务，已断开'
     default: return '系统操作失败，错误码 '+errorCode(e)
   }
 }
@@ -38,16 +45,16 @@ class CarSessionCoordinator {
   private render?: Render
   attach(render:Render):void { this.render=render }
   detach():void { this.stop(); this.render=undefined }
-  connect(ctx:common.UIAbilityContext, car:Car, profile:string, mode:number):string {
+  connect(ctx:common.UIAbilityContext, car:Car, profile:string, mode:number,local:string,code:string):string {
     this.stop()
     const g=++this.gen
     const id=journal.begin(g)
     const transport=new BluetoothTransport(g)
     this.current=transport
     this.render?.('PERMISSION_CHECK','正在核对配对与系统权限',true)
-    this.run(ctx,car,profile,transport,g,mode).catch((e:Error) => {
+    this.run(ctx,car,profile,transport,g,mode,local,code).catch((e:Error) => {
       if (this.current !== transport) return
-      const known=['BT_DENIED','BT_OFF','WIFI_OFF','UNPAIRED','BT_EOF','IAP2_INVALID_FRAME','BLOCKED_AUTH_PROVIDER','NETWORK_CHANGED','NO_SAME_LINK_ROUTE','CANDIDATE_DENIED','WIFI_AMBIGUOUS','INVALID_HANDOFF','RUNTIME_BUSY','ACCESSORY_REJECTED']
+      const known=['BT_DENIED','BT_OFF','WIFI_OFF','UNPAIRED','BT_EOF','IAP2_INVALID_FRAME','ACCESSORY_START_FAILED','NETWORK_CHANGED','NO_SAME_LINK_ROUTE','CANDIDATE_DENIED','WIFI_AMBIGUOUS','INVALID_HANDOFF','RUNTIME_BUSY','ACCESSORY_REJECTED','HUKS_FAILED','CERT_REJECTED','CHALLENGE_REJECTED','PAIR_CODE_REQUIRED','PIN_MISMATCH','WIFI_UNSUPPORTED','IDENTITY_REQUIRED']
       this.fail(known.includes(e.message)?e.message:'SYSTEM_ERROR',describe(e),errorCode(e))
     })
     return id
@@ -58,7 +65,7 @@ class CarSessionCoordinator {
       if (this.current===t) this.fail(code,'等待车机超时，已关闭本轮连接',0)
     },ms)
   }
-  private async run(ctx:common.UIAbilityContext,car:Car,profile:string,t:BluetoothTransport,g:number,mode:number):Promise<void> {
+  private async run(ctx:common.UIAbilityContext,car:Car,profile:string,t:BluetoothTransport,g:number,mode:number,local:string,code:string):Promise<void> {
     const cars=await paired(ctx)
     if (t!==this.current) return
     if (!cars.some((item:Car) => item.id===car.id)) throw new Error('UNPAIRED')
@@ -76,10 +83,11 @@ class CarSessionCoordinator {
     journal.note('IAP2_LINK_ACK')
     this.deadline(t,45000,'ACCESSORY_TIMEOUT')
     this.render?.('ACCESSORY_VERIFY','正在核对附件身份与本轮交接',true)
-    await t.authorize(car.id,profile)
+    await t.authorize(car.id,profile,local,code,ctx.filesDir)
     if(t!==this.current) return
     const handoff=credentials(g,car.id,profile)
-    if (handoff.length!==2) throw new Error('BLOCKED_AUTH_PROVIDER')
+    if (handoff.length!==2) throw new Error('INVALID_HANDOFF')
+    journal.note('BT_ACCESSORY_VERIFIED')
     this.deadline(t,45000,'WIFI_TIMEOUT')
     this.render?.('WIFI_JOIN','请确认系统 WLAN 连接提示',true)
     const joining=network.acquire(handoff[0],handoff[1],()=>{
@@ -98,10 +106,10 @@ class CarSessionCoordinator {
         if (!event) return
         if (event<0) {
           const codes=['','SESSION_ENDED','LEASE_LOST','SOCKET_FAILED','MDNS_INVITE_FAILED','RTSP_REJECTED',
-            'INVALID_SETUP','RESOURCE_LOST','AUTH_REJECTED','VIDEO_FAILED','AUDIO_FAILED','SESSION_FAILED','WIFI_IAP_REJECTED']
+            'INVALID_SETUP','RESOURCE_LOST','AUTH_REJECTED','VIDEO_FAILED','AUDIO_FAILED','SESSION_FAILED','WIFI_IAP_REJECTED','PIN_MISMATCH','HUKS_FAILED','SAP_REJECTED','SETUP_REJECTED','VERIFY_REJECTED']
           const messages=['','会话已结束','原网络或授权已失效','无法建立同网通道','未确认同网服务或车机邀请',
             '控制通道中断或车机拒绝请求','车机参数不兼容','屏幕或音频资源不可用','会话认证失败，已断开',
-            '画面采集、编码或写入中断','未获得兼容的音频格式、PCM 或发送通道','会话已停止','无线附件交互失败或未获投送授权']
+            '画面采集、编码或写入中断','未获得兼容的音频格式、PCM 或发送通道','会话已停止','无线附件交互失败或未获投送授权','接收端公钥与本轮交接不一致','HUKS 签名失败','附件 SAP 验签未通过','首次配对注册未通过','接收端身份验证失败']
           this.fail(codes[-event]??'SESSION_FAILED',messages[-event]??'已断开',event)
           return
         }
@@ -110,10 +118,10 @@ class CarSessionCoordinator {
           continue
         }
         const stages=['','LEASE_IPV4','LEASE_IPV6','MDNS_REGISTERED','ENDPOINT_BOUND','INVITE_ACCEPTED',
-          'AUTHORIZED_SESSION','RECORD_ACK','STREAM_SETUP','ENCODED_IDR','VIDEO_WRITTEN','PCM_WRITTEN','CONTROL_SECURED','PAIR_VERIFY','SAP_VERIFY','MEDIA_READY','STREAMING']
+          'AUTHORIZED_SESSION','RECORD_ACK','STREAM_SETUP','ENCODED_IDR','VIDEO_WRITTEN','PCM_WRITTEN','CONTROL_SECURED','PAIR_VERIFY','SAP_VERIFY','MEDIA_READY','STREAMING','PAIR_SETUP','WIFI_IAP_VERIFY','WIFI_IAP_VERIFIED']
         const messages=['','已确认 IPv4 直连','已确认 IPv6 作用域','正在核对本轮服务与车机邀请','正在验证车机会话',
           '已收到并核对车机邀请','已获得本轮投送授权','车机已应答 RECORD','正在等待媒体源和系统授权',
-          '已取得编码关键帧','已写入画面，车机显示尚未确认','已提交音频，车机播放尚未确认','已验证加密控制通道','正在核对已配对身份','正在核对附件证明','已写入所选媒体，等待车机反馈','正在发送，车机已回应保活。显示和出声尚未确认']
+          '已取得编码关键帧','已写入画面，车机显示尚未确认','已提交音频，车机播放尚未确认','已验证加密控制通道','正在核对接收端身份','正在核对附件证明','已写入所选媒体，等待车机反馈','正在发送，车机已回应保活。显示和出声尚未确认','正在与车机首次配对','正在验证无线附件','无线附件及车机绑定已核对']
         journal.note(stages[event])
         if (event!==5) this.render?.(stages[event],messages[event],true)
       }

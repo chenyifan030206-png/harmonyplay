@@ -2,9 +2,13 @@
 //! Authorized Wi-Fi sessions are isolated in runtime and never started from link ACK alone.
 use std::sync::Mutex;
 pub mod accessory;
+mod certificate;
 pub mod crypto;
+mod engine;
 mod h264;
+mod iap;
 pub mod session;
+mod srp6a;
 pub mod tlv8;
 
 const DETECT: &[u8] = &[0xff, 0x55, 2, 0, 0xee, 0x10];

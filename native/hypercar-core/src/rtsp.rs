@@ -206,7 +206,7 @@ impl<'a> Channel<'a> {
         }
         self.seq = self.seq.checked_add(1).ok_or(-5)?;
         let mut extra = match path {
-            "/pair-verify" => "X-Apple-HKP: 2\r\nX-Apple-PD: 1\r\n",
+            "/pair-verify" | "/pair-setup" => "X-Apple-HKP: 2\r\nX-Apple-PD: 1\r\n",
             "/info" => "X-Apple-ProtocolVersion: 1\r\n",
             _ => "",
         }
@@ -347,11 +347,13 @@ impl ControlTransport for Channel<'_> {
     }
     fn exchange(&mut self, path: &str, b: &[u8]) -> std::result::Result<Vec<u8>, String> {
         let mime = match path {
-            "/pair-verify" => "application/pairing+tlv8",
+            "/pair-verify" | "/pair-setup" => "application/pairing+tlv8",
             "/auth-setup" => "application/octet-stream",
             _ => return Err("endpoint".into()),
         };
-        if path == "/auth-setup" {
+        if path == "/pair-setup" {
+            self.l.emit(17)
+        } else if path == "/auth-setup" {
             self.l.emit(14)
         } else {
             self.l.emit(13)
@@ -555,6 +557,7 @@ impl Session<'_> {
         if video.get("uuid").is_some_and(|u| u.as_str() != Some(&uuid)) {
             return Err(-6);
         }
+        l.h.provider.screen_setup().map_err(|_| -12)?;
         let socket = l.tcp(port(&video, "dataPort")?)?;
         let sound = if audio {
             let aid = random_id()?;
@@ -602,14 +605,22 @@ impl Session<'_> {
         };
         l.check()?;
         let wait = Instant::now();
-        while !l.h.provider.media_authorized(l.h.generation) || !self.control.iap.is_empty() {
-            if wait.elapsed() > Duration::from_secs(8) {
+        l.emit(18);
+        loop {
+            if self.control.iap.is_empty() {
+                l.h.provider.persist_verified().map_err(|_| -12)?;
+                if l.h.provider.media_authorized(l.h.generation) {
+                    break;
+                }
+            }
+            if wait.elapsed() > Duration::from_secs(20) {
                 return Err(-12);
             }
             self.poll()?;
             thread::sleep(Duration::from_millis(3))
         }
         l.check()?;
+        l.emit(19);
         l.emit(6);
         l.emit(8);
         let mut output = Output::new(
@@ -727,7 +738,14 @@ pub fn run(l: &Lease, endpoint: u16, mode: u32, dns: &mut Service) -> Result<()>
     let mut control = Channel::new(l, endpoint)?;
     let keys =
         session::verify_session(l.h.generation, l.h.provider.as_ref(), &mut control, &|_| {})
-            .map_err(|_| -8)?;
+            .map_err(|e| match e.as_str() {
+                "key mismatch" => -13,
+                "HUKS" => -14,
+                "MFi-SAP rejected or unavailable" => -15,
+                _ if e.contains("pair-setup") => -16,
+                _ if e.contains("pair-verify") || e.contains("receiver identity") => -17,
+                _ => -8,
+            })?;
     l.check()?;
     l.emit(12);
     let timing = l.udp(3, 0)?;

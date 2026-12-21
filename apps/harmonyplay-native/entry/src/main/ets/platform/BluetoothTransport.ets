@@ -90,8 +90,8 @@ export class BluetoothTransport {
       await socket.sppWriteAsync(this.fd,result.slice(offset,offset+max).buffer as ArrayBuffer)
     }
   }
-  async authorize(target:string,profile:string):Promise<void> {
-    if (this.cancelled || !authStart(this.generation,target,profile)) throw new Error('BLOCKED_AUTH_PROVIDER')
+  async authorize(target:string,profile:string,local:string,code:string,dir:string):Promise<void> {
+    if (this.cancelled || !authStart(this.generation,target,profile,local,code,dir)) throw new Error('ACCESSORY_START_FAILED')
     let input=new ArrayBuffer(0)
     while(!this.cancelled) {
       const result=new Uint8Array(authStep(this.generation,input))

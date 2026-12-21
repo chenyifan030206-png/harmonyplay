@@ -1,5 +1,5 @@
 //! Adapted from HyperCar .699 pairing.rs and auth_setup.rs, GPL-3.0.
-//! Authenticated, already-enrolled receivers only. No key generation for persistent identity.
+//! First enrollment and pinned verification. Persistent signing stays in HUKS.
 use crate::{
     crypto::{self, Aes128CtrStream, X25519KeyPair},
     tlv8::{self, Item},
@@ -10,7 +10,11 @@ use sha1::{Digest, Sha1};
 pub trait AuthorizedProvider {
     fn authorized_identifier(&self) -> Result<&[u8], String>;
     fn sign_controller_proof(&self, data: &[u8]) -> Result<[u8; 64], String>;
-    fn receiver(&self) -> Result<(&[u8], [u8; 32]), String>;
+    fn receiver(&self) -> Option<(Vec<u8>, [u8; 32])>;
+    fn public_key(&self) -> [u8; 32];
+    fn take_code(&self) -> Result<zeroize::Zeroizing<Vec<u8>>, String>;
+    fn check_pin(&self, key: &[u8; 32]) -> Result<(), String>;
+    fn confirmed(&self, id: &[u8], key: [u8; 32]) -> Result<(), String>;
     fn verify_mfi_sap(
         &self,
         certificate: &[u8],
@@ -24,6 +28,8 @@ pub trait AuthorizedProvider {
     fn wifi_tx(&self, generation: u32) -> Result<Option<Vec<u8>>, String>;
     fn wifi_written(&self, generation: u32, packet: &[u8]) -> Result<(), String>;
     /// Must include any Wi-Fi accessory proof required by this profile.
+    fn screen_setup(&self) -> Result<(), String>;
+    fn persist_verified(&self) -> Result<(), String>;
     fn media_authorized(&self, generation: u32) -> bool;
 }
 /// Must use the current leased transport. Reject non-200 status before returning a body.
@@ -144,8 +150,15 @@ pub fn verify_session<T: ControlTransport>(
     if generation == 0 || !provider.current(generation) {
         return Err("stale session".into());
     }
-    let (expected_id, pin) = provider.receiver()?;
-    let keys = pair(provider, transport, expected_id, pin, generation, log)?;
+    let (expected_id, pin) = match provider.receiver() {
+        Some(pair) => pair,
+        None => {
+            let peer = PairSetupClient::run(provider, transport, log)?;
+            (peer.identifier, peer.key)
+        }
+    };
+    provider.check_pin(&pin)?;
+    let keys = pair(provider, transport, &expected_id, pin, generation, log)?;
     if !provider.current(generation) {
         return Err("stale session".into());
     }
@@ -159,6 +172,7 @@ pub fn verify_session<T: ControlTransport>(
     if verified != Some(true) || !provider.current(generation) {
         return Err("MFi-SAP rejected or unavailable".into());
     }
+    provider.confirmed(&expected_id, pin)?;
     Ok(keys)
 }
 fn pair<T: ControlTransport>(
@@ -329,4 +343,207 @@ fn validate_pair_reply(
         return Err(format!("{operation} M{expected} 状态无效"));
     }
     Ok(())
+}
+
+use crate::srp6a::Srp6aClient;
+struct PairSetupClient;
+struct SetupReceiver {
+    key: [u8; 32],
+    identifier: Vec<u8>,
+}
+impl PairSetupClient {
+    /// 完整 M1..M6，返回经签名验证的接收端标识和长期公钥。
+    pub(crate) fn run<T: ControlTransport>(
+        identity: &dyn AuthorizedProvider,
+        transport: &mut T,
+        log: &dyn Fn(&str),
+    ) -> Result<SetupReceiver, String> {
+        let reply = transport.exchange("/pair-setup", &Self::initial_request())?;
+        Self::finish(identity, transport, log, &reply)
+    }
+
+    pub(crate) fn initial_request() -> Vec<u8> {
+        // M1: 请求 SRP 参数（Method=None + State=1，对照 catplay PairSetup::start）
+        tlv8::encode(&[
+            Item {
+                t: tlv8::TYPE_METHOD,
+                v: vec![0],
+            },
+            Item {
+                t: tlv8::TYPE_STATE,
+                v: vec![1],
+            },
+        ])
+    }
+
+    pub(crate) fn finish<T: ControlTransport>(
+        identity: &dyn AuthorizedProvider,
+        transport: &mut T,
+        log: &dyn Fn(&str),
+        reply: &[u8],
+    ) -> Result<SetupReceiver, String> {
+        let m2 = strict_tlv(reply)?;
+        validate_pair_reply("pair-setup", &m2, 2)?;
+        let salt = m2
+            .get(&tlv8::TYPE_SALT)
+            .ok_or_else(|| "pair-setup M2 缺少 salt".to_string())?;
+        let server_public = m2
+            .get(&tlv8::TYPE_PUBLIC_KEY)
+            .ok_or_else(|| "pair-setup M2 缺少 publicKey".to_string())?;
+        log(&format!(
+            "pair-setup: M2 收到 SRP 参数 salt={}B B={}B",
+            salt.len(),
+            server_public.len()
+        ));
+
+        // M3: 客户端公钥 A + 证明 M1
+        let srp = Srp6aClient::start(salt, server_public, &identity.take_code()?)?;
+        let client_proof = srp
+            .client_proof()
+            .ok_or_else(|| "pair-setup: SRP B 非法".to_string())?;
+        let request = tlv8::encode(&[
+            Item {
+                t: tlv8::TYPE_STATE,
+                v: vec![3],
+            },
+            Item {
+                t: tlv8::TYPE_PUBLIC_KEY,
+                v: srp.public_key_a.clone(),
+            },
+            Item {
+                t: tlv8::TYPE_PROOF,
+                v: client_proof,
+            },
+        ]);
+        let m4 = strict_tlv(&transport.exchange("/pair-setup", &request)?)?;
+        validate_pair_reply("pair-setup", &m4, 4)?;
+        let server_proof = m4
+            .get(&tlv8::TYPE_PROOF)
+            .ok_or_else(|| "pair-setup M4 缺少 proof".to_string())?;
+        if !srp.server_proof_valid(server_proof) {
+            return Err("pair-setup: 服务器证明校验失败".to_string());
+        }
+        let session_key = srp
+            .session_key
+            .as_ref()
+            .ok_or_else(|| "pair-setup: 会话密钥缺失".to_string())?;
+        log("pair-setup: M4 SRP 互验通过");
+
+        // M5: 加密信封提交长期公钥（信封密钥与签名密钥都从 SRP 会话密钥 HKDF 派生）
+        let encryption_key = crypto::hkdf_sha512(
+            session_key,
+            b"Pair-Setup-Encrypt-Salt",
+            b"Pair-Setup-Encrypt-Info",
+            32,
+        );
+        let controller_sign_key = crypto::hkdf_sha512(
+            session_key,
+            b"Pair-Setup-Controller-Sign-Salt",
+            b"Pair-Setup-Controller-Sign-Info",
+            32,
+        );
+        let identifier_bytes = identity.authorized_identifier()?;
+        let mut signed = Vec::with_capacity(
+            controller_sign_key.len() + identifier_bytes.len() + identity.public_key().len(),
+        );
+        signed.extend_from_slice(&controller_sign_key);
+        signed.extend_from_slice(identifier_bytes);
+        signed.extend_from_slice(&identity.public_key());
+        let signature = identity.sign_controller_proof(&signed)?;
+        let sub = tlv8::encode(&[
+            Item {
+                t: tlv8::TYPE_IDENTIFIER,
+                v: identifier_bytes.to_vec(),
+            },
+            Item {
+                t: tlv8::TYPE_PUBLIC_KEY,
+                v: identity.public_key().to_vec(),
+            },
+            Item {
+                t: tlv8::TYPE_SIGNATURE,
+                v: signature.to_vec(),
+            },
+        ]);
+        let request = tlv8::encode(&[
+            Item {
+                t: tlv8::TYPE_STATE,
+                v: vec![5],
+            },
+            Item {
+                t: tlv8::TYPE_ENCRYPTED_DATA,
+                v: crypto::chacha_seal(
+                    &encryption_key,
+                    &crypto::nonce_label("PS-Msg05"),
+                    &sub,
+                    &[],
+                ),
+            },
+        ]);
+        let m6 = strict_tlv(&transport.exchange("/pair-setup", &request)?)?;
+        validate_pair_reply("pair-setup", &m6, 6)?;
+        let state = m6.get(&tlv8::TYPE_STATE).and_then(|v| v.first().copied());
+        if state != Some(6) {
+            let error = m6.get(&tlv8::TYPE_ERROR).and_then(|v| v.first().copied());
+            return Err(format!("pair-setup M6 状态非 6：{:?}", error));
+        }
+        log("pair-setup: ✓ M6 完成，接收端已保存我们的长期公钥");
+
+        // 解析 M6 加密信封里的接收端身份（长期公钥是 pair-verify 的前置输入，缺失即失败）
+        let encrypted = m6.get(&tlv8::TYPE_ENCRYPTED_DATA).ok_or_else(|| {
+            "pair-setup M6 缺少 encryptedData（无法获得接收端长期公钥）".to_string()
+        })?;
+        let inner_bytes = crypto::chacha_open(
+            &encryption_key,
+            &crypto::nonce_label("PS-Msg06"),
+            encrypted,
+            &[],
+        )?;
+        Self::verify_m6(session_key, &inner_bytes, log)
+    }
+
+    fn verify_m6(
+        session_key: &[u8],
+        inner_bytes: &[u8],
+        _log: &dyn Fn(&str),
+    ) -> Result<SetupReceiver, String> {
+        let inner = strict_tlv(inner_bytes)?;
+        let receiver_id = inner
+            .get(&tlv8::TYPE_IDENTIFIER)
+            .filter(|id| !id.is_empty() && id.len() <= 256)
+            .ok_or_else(|| "pair-setup M6 接收端标识无效".to_string())?;
+        let receiver_key = inner
+            .get(&tlv8::TYPE_PUBLIC_KEY)
+            .ok_or_else(|| "pair-setup M6 信封缺少 publicKey".to_string())?;
+        let receiver_signature = inner
+            .get(&tlv8::TYPE_SIGNATURE)
+            .ok_or_else(|| "pair-setup M6 信封缺少 signature".to_string())?;
+        let receiver_public: [u8; 32] = receiver_key
+            .as_slice()
+            .try_into()
+            .map_err(|_| "pair-setup: 接收端长期公钥长度非 32 字节".to_string())?;
+        let signature_array: [u8; 64] = receiver_signature
+            .as_slice()
+            .try_into()
+            .map_err(|_| "pair-setup: 接收端签名长度非 64 字节".to_string())?;
+        let accessory_sign_key = crypto::hkdf_sha512(
+            session_key,
+            b"Pair-Setup-Accessory-Sign-Salt",
+            b"Pair-Setup-Accessory-Sign-Info",
+            32,
+        );
+        let mut verified =
+            Vec::with_capacity(accessory_sign_key.len() + receiver_id.len() + receiver_key.len());
+        verified.extend_from_slice(&accessory_sign_key);
+        verified.extend_from_slice(receiver_id);
+        verified.extend_from_slice(receiver_key);
+        let valid = crypto::ed25519_verify(&receiver_public, &verified, &signature_array);
+
+        if !valid {
+            return Err(RECEIVER_PROOF_REJECTED.into());
+        }
+        Ok(SetupReceiver {
+            key: receiver_public,
+            identifier: receiver_id.clone(),
+        })
+    }
 }

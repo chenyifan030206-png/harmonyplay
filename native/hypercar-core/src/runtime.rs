@@ -35,6 +35,13 @@ struct Job {
 }
 static JOB: Mutex<Option<Arc<Job>>> = Mutex::new(None);
 static NEXT: Mutex<Option<Handoff>> = Mutex::new(None);
+static LIVE: AtomicU32 = AtomicU32::new(0);
+pub(crate) fn live(g: u32) -> bool {
+    LIVE.load(Ordering::Acquire) == g
+}
+pub(crate) fn activate(g: u32) {
+    LIVE.store(g, Ordering::Release)
+}
 static BUSY: AtomicBool = AtomicBool::new(false);
 
 /// Called only by the in-process accessory verifier following a validated, current iAP2 exchange.
@@ -98,6 +105,7 @@ unsafe extern "C" fn hp_credentials(
 }
 #[no_mangle]
 extern "C" fn hp_cancel(g: u32) {
+    let _ = LIVE.compare_exchange(g, 0, Ordering::AcqRel, Ordering::Acquire);
     let mut next = NEXT.lock().unwrap();
     if next.as_ref().is_some_and(|h| h.generation == g) {
         *next = None

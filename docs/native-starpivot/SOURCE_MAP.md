@@ -16,18 +16,18 @@
 |---|---|---|
 | iap2/Iap2Bluetooth.kt 的 BluetoothAdapter、BluetoothServerSocket、BluetoothSocket、系统配对 | ets/platform/BluetoothTransport.ets | 安全 SPP、配对与入站目标双重核对、分段异步读写、关闭晚到连接。只做被动接入 |
 | iap2/Iap2LinkEngine.kt 的输入队列与序号 | native/hypercar-core/src/lib.rs，cpp/bridge.cpp | 检测帧、校验和、纯 SYN、会话描述符、重复协商、写完成后匹配 ACK。终点为链路 ACK |
-| Iap2SenderSession.kt、WifiIap2Protocol.kt、Mfi3AccessoryVerifier.kt | ets/platform/BluetoothTransport.ets、native/hypercar-core/src/accessory.rs、session.rs | 真实 SPP 读写、有界队列和认证接口。当前没有注册获授权的附件引擎，缺少认证、身份声明、热点交接及首次注册实现，见[认证复核](AUTH_AUDIT.md) |
+| Iap2SenderSession.kt、WifiIap2Protocol.kt、Mfi3AccessoryVerifier.kt | ets/platform/BluetoothTransport.ets、native/hypercar-core/src/accessory.rs、session.rs | 真实 SPP 读写、有界队列和认证接口。由 engine.rs、iap.rs、certificate.rs 和 cpp/identity.cpp 实现附件校验、热点交接与控制器签名，见[认证复核](AUTH_AUDIT.md) |
 | HyperCarRepo.kt、Android Service、coroutines | ets/session/CarSessionCoordinator.ets、ets/EntryAbility.ets、runtime.rs | 前台单次、取消、超时、手动重连。按代次和目标核对交接，候选网络由用户确认。Rust 工作线程不访问 ArkTS，界面轮询有界队列，丢弃迟到按键 |
 | WifiJoiner.kt、SessionSocketLease.kt、Network | ets/platform/WifiLeaseManager.ets、cpp/lease.cpp、runtime.rs | 当前唯一车 Wi-Fi、变化作废、netId 绑定、单一可直连源地址、IPv6 scope 和连接端点读回。成功打开的 FD 只交给一个 Rust 所有者，关闭由 Drop 负责 |
 | CarPlayCtrlAdvertiser.kt、CtrlHttpHead.kt、NsdManager | cpp/lease.cpp、mdns.rs | SDK ArkTS mDNS 入口没有限定 netId 的选项。使用指定网络的 5353 UDP 和接口组播。校验入接口、跳数 255、来源、时效与接收端 ID。注册、应答、撤销 _carplay-ctrl._tcp，解析 _airplay._tcp 的 PTR、SRV、TXT、A/AAAA。明确 iAP2 地址及端口可直接使用。缺地址时先核实 HTTP 邀请，缺端口时还须得到匹配的服务记录 |
-| RustCoreBridge.kt、pairing.rs、auth_setup.rs、crypto.rs、tlv8.rs | cpp/bridge.cpp、session.rs、rtsp.rs | 使用已绑定接收端身份，验证 M2 和 M4 后在同一控制连接切换加密，再验证 SAP。未接入首次注册或历史配对迁移 |
+| RustCoreBridge.kt、pairing.rs、auth_setup.rs、crypto.rs、tlv8.rs | cpp/bridge.cpp、session.rs、rtsp.rs | 首次通过 srp6a.rs 及 Pair-Setup 注册，重连核对已保存绑定。验证 M2 和 M4 后在同一控制连接切换加密，再验证 SAP。拒绝自动替换绑定 |
 | airplay.rs、rtsp.rs、rtsp_uri.rs、wifi_iap2.rs、modes.rs、bplist.rs | rtsp.rs、wire.rs、modes.rs、bplist.rs | 有界 RTSP 分帧、CSeq、Session、双向命令、独立事件密钥、iAPSendMessage 消息与回执、SETUP、/info、RECORD、资源状态、反馈及有效租约上的尽力 TEARDOWN。归属丢失即结束，需重新连接 |
 | screen.rs、h264.rs、audio_out.rs、audio_formats.rs、timing.rs | streams.rs、wire.rs、h264.rs、audio_formats.rs | H.264 参数集和 IDR、128 字节帧头、按帧加密及部分写恢复。仅协商 type 100 PCM 48 kHz 双声道，每包 352 帧，RTP 加密、D4 同步、D2/D3 对时。未支持 AAC、Opus、电话、麦克风或副屏 |
 | Android VirtualDisplay、MediaCodec、AudioRecord、MediaSession | cpp/dashboard.cpp、media.cpp、ets/media/LocalMedia.ets、ets/pages/Index.ets | EGL 绘制真实时钟、焦点、播放与停止卡片，或系统批准的屏幕/窗口接编码 Surface。可选系统内录。手机端提供花瓣地图跳转与 AVPlayer 单曲 |
 | consumer_hid.rs、airplay.rs 事件分派 | hid.rs、rtsp.rs、runtime.rs、LocalMedia.ets | 根据主屏绑定与 HID 描述符解析设备、报告、坐标、触控板和旋钮。仅处理本应用的焦点、播放、暂停、停止。限制重复按键与排队时长，镜像关闭回控 |
 | shizuku/ShizukuTools.kt、IShizukuService、Binder、UserService | ets/privilege/LocalHdc.ets | 公开 API 负责应用内操作。用户授权的 HDC 仅补充接口摘要。无全局注入、虚拟屏提权或系统设置修改。冻结树没有规范提及的独立 shizuku/WifiShellReader.kt，实际相关路径为 net/WifiJoiner.kt:485 和 spike/SpikeShell.kt |
 
-上表中的 Rust 文件均位于 native/hypercar-core/src。授权之后的路径已编译，当前构建无法实际进入。Cargo 只锁定本轮实际编译的子集。标准库、C ABI 和 NDK socket 承担边界操作。本轮未移植完整 Tokio、socket2 RTSP 引擎、audiopus_sys 或固定 oxideav-aac 16b6520c29be09f096959df2ef7e9062c732ac6f 的音频发送链。无 JNI 或 Android 运行时依赖。
+上表中的 Rust 文件均位于 native/hypercar-core/src。认证及授权后的会话路径已编译，未做运行验证。Cargo 只锁定本轮实际编译的子集。标准库、C ABI 和 NDK socket 承担边界操作。本轮未移植完整 Tokio、socket2 RTSP 引擎、audiopus_sys 或固定 oxideav-aac 16b6520c29be09f096959df2ef7e9062c732ac6f 的音频发送链。无 JNI 或 Android 运行时依赖。
 
 ## StarPivot
 
