@@ -3,7 +3,7 @@ import socket from '@ohos.bluetooth.socket'
 import access from '@ohos.bluetooth.access'
 import wifi from '@ohos.wifiManager'
 import { abilityAccessCtrl, common } from '@kit.AbilityKit'
-import { begin, end, ingest } from 'libharmonyplay.so'
+import { begin, end, ingest, authStart, authStep } from 'libharmonyplay.so'
 import { journal } from '../diagnostics/GateLog'
 
 export class Car {
@@ -82,6 +82,30 @@ export class BluetoothTransport {
     }
     throw new Error('CANCELLED')
   }
+  private async writeFrame(result:Uint8Array):Promise<void> {
+    const max=socket.getMaxTransmitDataSize(this.fd)
+    if(max<=0 || result.length<=1) throw new Error('IAP2_INVALID_FRAME')
+    for(let offset=1;offset<result.length;offset+=max) {
+      if(this.cancelled) throw new Error('CANCELLED')
+      await socket.sppWriteAsync(this.fd,result.slice(offset,offset+max).buffer as ArrayBuffer)
+    }
+  }
+  async authorize(target:string,profile:string):Promise<void> {
+    if (this.cancelled || !authStart(this.generation,target,profile)) throw new Error('BLOCKED_AUTH_PROVIDER')
+    let input=new ArrayBuffer(0)
+    while(!this.cancelled) {
+      const result=new Uint8Array(authStep(this.generation,input))
+      input=new ArrayBuffer(0)
+      if(result[0]===3) return
+      if(result[0]===0) await new Promise<void>(resolve=>setTimeout(resolve,15))
+      else if(result[0]===1) {
+        input=await socket.sppReadAsync(this.fd)
+        if (!input.byteLength) throw new Error('BT_EOF')
+      } else if(result[0]===2) await this.writeFrame(result)
+      else throw new Error('IAP2_INVALID_FRAME')
+    }
+    throw new Error('CANCELLED')
+  }
   async handshake():Promise<void> {
     if (this.cancelled || !begin(this.generation)) throw new Error('LINK_BUSY')
     while (!this.cancelled) {
@@ -92,12 +116,7 @@ export class BluetoothTransport {
         if (result[0] === 0) break
         if (result[0] === 3) return
         if (result[0] !== 1 && result[0] !== 2) throw new Error('IAP2_INVALID_FRAME')
-        const max=socket.getMaxTransmitDataSize(this.fd)
-        if (max<=0) throw new Error('IAP2_INVALID_FRAME')
-        for(let offset=1;offset<result.length;offset+=max) {
-          if(this.cancelled) throw new Error('CANCELLED')
-          await socket.sppWriteAsync(this.fd,result.slice(offset,offset+max).buffer as ArrayBuffer)
-        }
+        await this.writeFrame(result)
         if (this.cancelled) break
         journal.note(result[0] === 1 ? 'DETECT_ECHO_WRITTEN' : 'SYN_ACK_WRITTEN')
         input=new ArrayBuffer(0)

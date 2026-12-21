@@ -1,3 +1,5 @@
+import { credentials, runSession, pollSession } from 'libharmonyplay.so'
+import { localMedia } from '../media/LocalMedia'
 import { common } from '@kit.AbilityKit'
 import { BusinessError } from '@kit.BasicServicesKit'
 import { BluetoothTransport, Car, paired } from '../platform/BluetoothTransport'
@@ -10,11 +12,18 @@ export function errorCode(e:Error):number {
 }
 export function describe(e:Error):string {
   switch (e.message) {
+    case 'NETWORK_CHANGED': return '车机网络已变化，本次投送已停止'
+    case 'NO_SAME_LINK_ROUTE': return '无法确认本次车机 WLAN 及直连路由'
+    case 'WIFI_AMBIGUOUS': return '有多个 WLAN，无法确认车机网络'
+    case 'CANDIDATE_DENIED': return '系统没有批准加入车机 WLAN'
+    case 'INVALID_HANDOFF': return '未取得有效的本轮交接信息'
+    case 'RUNTIME_BUSY': return '会话已失效或上一轮仍在清理'
     case 'BT_DENIED': return '请在系统设置中允许访问蓝牙'
     case 'BT_OFF': return '请在系统设置中打开经典蓝牙'
     case 'WIFI_OFF': return '请在系统设置中打开 WLAN'
     case 'UNPAIRED': return '请先在系统蓝牙设置中配对并重新选择车机'
     case 'BT_EOF': return '车机已关闭蓝牙链路'
+    case 'ACCESSORY_REJECTED': return '附件验证或本轮交接失败，已断开'
     case 'IAP2_INVALID_FRAME': return '车机帧校验或协商失败'
     case 'BLOCKED_AUTH_PROVIDER': return '链路已协商，缺少授权的原生会话组件，已断开'
     default: return '系统操作失败，错误码 '+errorCode(e)
@@ -22,22 +31,23 @@ export function describe(e:Error):string {
 }
 type Render = (stage:string, detail:string, active:boolean) => void
 class CarSessionCoordinator {
+  private poll:number=-1
   private gen:number=0
   private current?: BluetoothTransport
   private timer:number=-1
   private render?: Render
   attach(render:Render):void { this.render=render }
   detach():void { this.stop(); this.render=undefined }
-  connect(ctx:common.UIAbilityContext, car:Car, profile:string):string {
+  connect(ctx:common.UIAbilityContext, car:Car, profile:string, mode:number):string {
     this.stop()
     const g=++this.gen
     const id=journal.begin(g)
     const transport=new BluetoothTransport(g)
     this.current=transport
     this.render?.('PERMISSION_CHECK','正在核对配对与系统权限',true)
-    this.run(ctx,car,profile,transport).catch((e:Error) => {
+    this.run(ctx,car,profile,transport,g,mode).catch((e:Error) => {
       if (this.current !== transport) return
-      const known=['BT_DENIED','BT_OFF','WIFI_OFF','UNPAIRED','BT_EOF','IAP2_INVALID_FRAME','BLOCKED_AUTH_PROVIDER']
+      const known=['BT_DENIED','BT_OFF','WIFI_OFF','UNPAIRED','BT_EOF','IAP2_INVALID_FRAME','BLOCKED_AUTH_PROVIDER','NETWORK_CHANGED','NO_SAME_LINK_ROUTE','CANDIDATE_DENIED','WIFI_AMBIGUOUS','INVALID_HANDOFF','RUNTIME_BUSY','ACCESSORY_REJECTED']
       this.fail(known.includes(e.message)?e.message:'SYSTEM_ERROR',describe(e),errorCode(e))
     })
     return id
@@ -48,7 +58,7 @@ class CarSessionCoordinator {
       if (this.current===t) this.fail(code,'等待车机超时，已关闭本轮连接',0)
     },ms)
   }
-  private async run(ctx:common.UIAbilityContext,car:Car,profile:string,t:BluetoothTransport):Promise<void> {
+  private async run(ctx:common.UIAbilityContext,car:Car,profile:string,t:BluetoothTransport,g:number,mode:number):Promise<void> {
     const cars=await paired(ctx)
     if (t!==this.current) return
     if (!cars.some((item:Car) => item.id===car.id)) throw new Error('UNPAIRED')
@@ -64,13 +74,56 @@ class CarSessionCoordinator {
     await t.handshake()
     if (t!==this.current) return
     journal.note('IAP2_LINK_ACK')
-    // No approved identity/verification provider is linked. No identification, credentials or media.
-    throw new Error('BLOCKED_AUTH_PROVIDER')
+    this.deadline(t,45000,'ACCESSORY_TIMEOUT')
+    this.render?.('ACCESSORY_VERIFY','正在核对附件身份与本轮交接',true)
+    await t.authorize(car.id,profile)
+    if(t!==this.current) return
+    const handoff=credentials(g,car.id,profile)
+    if (handoff.length!==2) throw new Error('BLOCKED_AUTH_PROVIDER')
+    this.deadline(t,45000,'WIFI_TIMEOUT')
+    this.render?.('WIFI_JOIN','请确认系统 WLAN 连接提示',true)
+    const joining=network.acquire(handoff[0],handoff[1],()=>{
+      if (this.current===t) this.fail('NETWORK_CHANGED','车机网络已变化，已断开',0)
+    })
+    handoff.length=0
+    const link=await joining
+    if (t!==this.current) return
+    clearTimeout(this.timer)
+    journal.note('WIFI_LEASED',link.flags)
+    if (!runSession(g,link.netId,link.iface,mode)) throw new Error('RUNTIME_BUSY')
+    this.poll=setInterval(()=>{
+      if (t!==this.current) return
+      for(let i=0;i<8;i++){
+        const event=pollSession(g,localMedia.displayState())
+        if (!event) return
+        if (event<0) {
+          const codes=['','SESSION_ENDED','LEASE_LOST','SOCKET_FAILED','MDNS_INVITE_FAILED','RTSP_REJECTED',
+            'INVALID_SETUP','RESOURCE_LOST','AUTH_REJECTED','VIDEO_FAILED','AUDIO_FAILED','SESSION_FAILED','WIFI_IAP_REJECTED']
+          const messages=['','会话已结束','原网络或授权已失效','无法建立同网通道','未确认同网服务或车机邀请',
+            '控制通道中断或车机拒绝请求','车机参数不兼容','屏幕或音频资源不可用','会话认证失败，已断开',
+            '画面采集、编码或写入中断','未获得兼容的音频格式、PCM 或发送通道','会话已停止','无线附件交互失败或未获投送授权']
+          this.fail(codes[-event]??'SESSION_FAILED',messages[-event]??'已断开',event)
+          return
+        }
+        if (event>=100) {
+          if ((mode&1)===0) localMedia.control(event)
+          continue
+        }
+        const stages=['','LEASE_IPV4','LEASE_IPV6','MDNS_REGISTERED','ENDPOINT_BOUND','INVITE_ACCEPTED',
+          'AUTHORIZED_SESSION','RECORD_ACK','STREAM_SETUP','ENCODED_IDR','VIDEO_WRITTEN','PCM_WRITTEN','CONTROL_SECURED','PAIR_VERIFY','SAP_VERIFY','MEDIA_READY','STREAMING']
+        const messages=['','已确认 IPv4 直连','已确认 IPv6 作用域','正在核对本轮服务与车机邀请','正在验证车机会话',
+          '已收到并核对车机邀请','已获得本轮投送授权','车机已应答 RECORD','正在等待媒体源和系统授权',
+          '已取得编码关键帧','已写入画面，车机显示尚未确认','已提交音频，车机播放尚未确认','已验证加密控制通道','正在核对已配对身份','正在核对附件证明','已写入所选媒体，等待车机反馈','正在发送，车机已回应保活。显示和出声尚未确认']
+        journal.note(stages[event])
+        if (event!==5) this.render?.(stages[event],messages[event],true)
+      }
+    },30)
   }
   private cleanup():void {
     clearTimeout(this.timer)
-    network.invalidate()
+    clearInterval(this.poll)
     this.current?.close()
+    network.invalidate()
     this.current=undefined
     journal.finish()
   }

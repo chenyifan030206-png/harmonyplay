@@ -54,7 +54,7 @@ bool MediaSource::configure(int w, int h, int fps, int64_t bitrate) {
     return true;
 }
 
-bool MediaSource::startMirror(bool allowPlayback) {
+bool MediaSource::startCapture(bool mirror, bool allowPlayback) {
     if (!started || capture || fault)
         return false;
     capture = OH_AVScreenCapture_Create();
@@ -63,12 +63,14 @@ bool MediaSource::startMirror(bool allowPlayback) {
     OH_AVScreenCaptureConfig cfg{};
     cfg.captureMode = OH_CAPTURE_HOME_SCREEN;
     cfg.dataType = OH_ORIGINAL_STREAM;
-    auto &videoInfo = cfg.videoInfo.videoCapInfo;
-    videoInfo.videoFrameWidth = width;
-    videoInfo.videoFrameHeight = height;
-    videoInfo.videoSource = OH_VIDEO_SOURCE_SURFACE_RGBA;
+    if (mirror) {
+        auto &videoInfo = cfg.videoInfo.videoCapInfo;
+        videoInfo.videoFrameWidth = width;
+        videoInfo.videoFrameHeight = height;
+        videoInfo.videoSource = OH_VIDEO_SOURCE_SURFACE_RGBA;
+    }
     if (allowPlayback)
-        cfg.audioInfo.innerCapInfo = {48000, 2, OH_ALL_PLAYBACK};
+        cfg.audioInfo.innerCapInfo = {48000, 2, mirror ? OH_ALL_PLAYBACK : OH_APP_PLAYBACK};
     auto state = [](OH_AVScreenCapture *, OH_AVScreenCaptureStateCode s, void *p) {
         auto &self = *static_cast<MediaSource *>(p);
         if (s != OH_SCREEN_CAPTURE_STATE_STARTED) {
@@ -88,9 +90,11 @@ bool MediaSource::startMirror(bool allowPlayback) {
         OH_AVScreenCapture_SetErrorCallback(capture, fail, this) != 0 ||
         OH_AVScreenCapture_SetDataCallback(capture, data, this) != 0 ||
         OH_AVScreenCapture_SetMicrophoneEnabled(capture, false) != 0 ||
-        OH_AVScreenCapture_SetPickerMode(capture, OH_CAPTURE_PICKER_MODE_SCREEN_AND_WINDOW) != 0 ||
+        (mirror &&
+         OH_AVScreenCapture_SetPickerMode(capture, OH_CAPTURE_PICKER_MODE_SCREEN_AND_WINDOW) != 0) ||
         OH_AVScreenCapture_Init(capture, cfg) != 0 ||
-        OH_AVScreenCapture_StartScreenCaptureWithSurface(capture, window) != 0) {
+        (mirror ? OH_AVScreenCapture_StartScreenCaptureWithSurface(capture, window)
+                : OH_AVScreenCapture_StartScreenCapture(capture)) != 0) {
         close();
         return false;
     }

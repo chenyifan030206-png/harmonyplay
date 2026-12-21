@@ -6,6 +6,12 @@ extern "C" bool hp_begin(uint32_t);
 extern "C" void hp_end(uint32_t);
 extern "C" int hp_ingest(uint32_t, const uint8_t *, size_t, uint8_t *, size_t);
 
+extern "C" bool hp_auth_start(uint32_t, const char *, const char *);
+extern "C" int hp_auth_step(uint32_t, const uint8_t *, size_t, uint8_t *, size_t);
+extern "C" bool hp_credentials(uint32_t, const char *, const char *, uint8_t *, size_t);
+extern "C" bool hp_run(uint32_t, int, const char *, uint32_t);
+extern "C" void hp_cancel(uint32_t);
+extern "C" int hp_poll(uint32_t, uint32_t);
 namespace {
 napi_value Fail(napi_env e) {
     napi_throw_error(e, nullptr, "IAP2_INVALID_FRAME");
@@ -24,6 +30,7 @@ napi_value Link(napi_env e, napi_callback_info info) {
         napi_get_boolean(e, hp_begin(gen), &value);
         return value;
     case 2:
+        hp_cancel(gen);
         hp_end(gen);
         napi_get_undefined(e, &value);
         return value;
@@ -33,12 +40,70 @@ napi_value Link(napi_env e, napi_callback_info info) {
     if (argc != 2 || napi_get_arraybuffer_info(e, args[1], &input, &len) != napi_ok)
         return Fail(e);
     std::array<uint8_t, 65536> response;
-    int n = hp_ingest(gen, static_cast<uint8_t *>(input), len, response.data(), response.size());
+    int n = (reinterpret_cast<uintptr_t>(op) == 3 ? hp_auth_step : hp_ingest)(
+        gen, static_cast<uint8_t *>(input), len, response.data(), response.size());
+    if (n < 1 && reinterpret_cast<uintptr_t>(op) == 3) {
+        napi_throw_error(e, nullptr, "ACCESSORY_REJECTED");
+        return nullptr;
+    }
     if (n < 1 || static_cast<size_t>(n) > response.size() ||
         napi_create_arraybuffer(e, n, &dest, &value) != napi_ok)
         return Fail(e);
     memcpy(dest, response.data(), n);
     return value;
+}
+napi_value Runtime(napi_env e, napi_callback_info info) {
+    napi_value args[4], result, part;
+    size_t n = 4;
+    void *op = nullptr;
+    uint32_t g, mode;
+    int net;
+    if (napi_get_cb_info(e, info, &n, args, nullptr, &op) != napi_ok || n < 2 ||
+        napi_get_value_uint32(e, args[0], &g) != napi_ok || !g)
+        return Fail(e);
+    char first[256]{}, second[64]{};
+    auto read = [&](size_t i, char *dst, size_t max) {
+        size_t len = 0, got = 0;
+        return napi_get_value_string_utf8(e, args[i], nullptr, 0, &len) == napi_ok && len > 0 && len < max &&
+               napi_get_value_string_utf8(e, args[i], dst, max, &got) == napi_ok && got == len &&
+               strlen(dst) == len;
+    };
+    switch (reinterpret_cast<uintptr_t>(op)) {
+    case 4:
+    case 1: {
+        if (n != 3 || !read(1, first, sizeof(first)) || !read(2, second, sizeof(second)))
+            return Fail(e);
+        if (reinterpret_cast<uintptr_t>(op) == 4) {
+            napi_get_boolean(e, hp_auth_start(g, first, second), &result);
+            return result;
+        }
+        std::array<uint8_t, 98> b{};
+        bool ok = hp_credentials(g, first, second, b.data(), b.size());
+        if (napi_create_array_with_length(e, ok ? 2 : 0, &result) != napi_ok)
+            return Fail(e);
+        if (ok) {
+            for (unsigned i = 0; i < 2; ++i) {
+                if (napi_create_string_utf8(e, reinterpret_cast<const char *>(b.data()) + i * 33,
+                                            NAPI_AUTO_LENGTH, &part) != napi_ok ||
+                    napi_set_element(e, result, i, part) != napi_ok)
+                    return Fail(e);
+            }
+            b.fill(0);
+        }
+        return result;
+    }
+    case 2:
+        if (n != 4 || napi_get_value_int32(e, args[1], &net) != napi_ok || !read(2, first, sizeof(first)) ||
+            napi_get_value_uint32(e, args[3], &mode) != napi_ok)
+            return Fail(e);
+        napi_get_boolean(e, hp_run(g, net, first, mode), &result);
+        return result;
+    default:
+        if (n != 2 || napi_get_value_uint32(e, args[1], &mode) != napi_ok)
+            return Fail(e);
+        napi_create_int32(e, hp_poll(g, mode), &result);
+        return result;
+    }
 }
 struct Job {
     napi_async_work task{};
@@ -79,8 +144,17 @@ napi_value Init(napi_env e, napi_value exports) {
         {"begin", nullptr, Link, nullptr, nullptr, nullptr, napi_default, reinterpret_cast<void *>(1)},
         {"end", nullptr, Link, nullptr, nullptr, nullptr, napi_default, reinterpret_cast<void *>(2)},
         {"ingest", nullptr, Link, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"authStart", nullptr, Runtime, nullptr, nullptr, nullptr, napi_default, reinterpret_cast<void *>(4)},
+        {"authStep", nullptr, Link, nullptr, nullptr, nullptr, napi_default, reinterpret_cast<void *>(3)},
+        {"credentials", nullptr, Runtime, nullptr, nullptr, nullptr, napi_default,
+         reinterpret_cast<void *>(1)},
+        {"runSession", nullptr, Runtime, nullptr, nullptr, nullptr, napi_default,
+         reinterpret_cast<void *>(2)},
+        {"pollSession", nullptr, Runtime, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"inspectWifi", nullptr, Inspect, nullptr, nullptr, nullptr, napi_default, nullptr}};
-    return napi_define_properties(e, exports, 4, methods) == napi_ok ? exports : nullptr;
+    return napi_define_properties(e, exports, sizeof(methods) / sizeof(methods[0]), methods) == napi_ok
+               ? exports
+               : nullptr;
 }
 napi_module module{1, 0, nullptr, Init, "harmonyplay", nullptr, {nullptr}};
 } // namespace

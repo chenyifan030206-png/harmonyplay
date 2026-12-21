@@ -12,6 +12,8 @@ import { hdc } from '../privilege/LocalHdc'
 @Entry
 @Component
 struct Index {
+  @State private mirror:boolean=false
+  @State private playback:boolean=false
   @State private active:boolean=false
   @State private scanning:boolean=false
   @State private selected:string=''
@@ -82,7 +84,7 @@ struct Index {
     if(this.active) { session.stop();return }
     if (!this.selected) {this.choose();return}
     if (!['IDC23','MGU'].includes(this.profile)) { this.detail='请先选择车机硬件档案';return }
-    try {session.connect(this.context(),new Car(this.selected,this.name),this.profile)}
+    try {session.connect(this.context(),new Car(this.selected,this.name),this.profile,(this.mirror?1:0)+(this.playback?2:0))}
     catch { this.detail='无法建立本轮记录，未发起连接' }
   }
   private async openApp(map:boolean):Promise<void> {
@@ -168,8 +170,15 @@ struct Index {
       Button('选曲并用其他应用打开').type(ButtonType.Normal).borderRadius(12)
         .backgroundColor('#29474F').onClick(()=>this.openApp(false))
       Divider().color('#38545C')
-      Text('画面来源 · 自绘桌面').fontColor('#B2CCC8').fontSize(14)
-      Text('当前只在手机显示。屏幕镜像和内录需先完成会话认证，进入后台会断开连接。')
+      Row({space:10}) {
+        Toggle({type:ToggleType.Switch,isOn:this.mirror}).enabled(!this.active).onChange((v:boolean)=>{this.mirror=v;this.playback=false})
+        Text(this.mirror?'停车镜像 · 关闭车机回控':'自绘桌面 · 仅控制本应用').fontColor(Color.White)
+      }
+      Row({space:10}) {
+        Toggle({type:ToggleType.Switch,isOn:this.playback}).enabled(!this.active).onChange((v:boolean)=>{this.playback=v})
+        Text(this.mirror?'申请系统播放音频':'申请本应用播放音频').fontColor(Color.White)
+      }
+      Text('仅限停车。镜像和内录须另经系统批准，进入后台会断开。受保护内容不可用。')
         .fontSize(14).lineHeight(21).fontColor('#B2CCC8')
     }.width('100%').padding(20).alignItems(HorizontalAlign.Start).backgroundColor('#1A2F39').borderRadius(24)
   }

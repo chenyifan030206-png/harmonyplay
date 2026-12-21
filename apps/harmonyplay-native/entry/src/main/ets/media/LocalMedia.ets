@@ -89,6 +89,17 @@ class LocalMedia {
       this.show('SELECTED', '已选一首音频。调低系统音量后点播放。')
     } catch (e) { this.error(id, e as BusinessError) }
   }
+  displayState():number {
+    if (!this.active) return 0
+    if (this.phase==='PLAYING') return 2
+    return this.phase==='PAUSED' || this.phase==='SELECTED' ? 1 : 0
+  }
+  control(action:number):void {
+    const state=this.displayState()
+    if (state===0) return
+    if (action===101) this.stop()
+    else if (action===100 || (action===102 && state===1) || (action===103 && state===2)) this.toggle()
+  }
   async toggle(): Promise<void> {
     if (!this.active) return
     const id = this.epoch

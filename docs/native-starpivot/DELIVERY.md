@@ -2,14 +2,14 @@
 
 **BLOCKED_AUTH_PROVIDER · BLOCKED_SIGNING**。工程已编译、链接和打包。当前没有可直接安装的签名包，也没有车机投送能力。未执行设备、模拟器、实车或额外运行测试，未上传 AppTest，未合并或发行。
 
-[唯一未签名 Release APP](artifacts/HarmonyPlay-300-BLOCKED-unsigned.app) · 1,207,967 字节
+[唯一未签名 Release APP](artifacts/HarmonyPlay-300-BLOCKED-unsigned.app) · 1,442,627 字节
 
 | 对象 | SHA-256 |
 |---|---|
-| APP | `a156dbfc1c01fd143755bb8a7d0069e40d2908cd1bdaae4344f6f0160d407e3b` |
-| 内含 entry-default.hap | `80d2e25072ea44aa46ce3ea23316ecc296eaedafa69694843972c715e71e1abc` |
+| APP | `70d24f875d95d32d88574a0f71b21a15f11d1759ffda620f9314231ef1e1453e` |
+| 内含 entry-default.hap | `781cc6deae29760422465f90e54e0dc739f1509ddd6c243b73d9521adc0be5a4` |
 
-对应 Git 提交为本文件与产物首次一起加入的提交，可运行 `git log -1 --format=%H --diff-filter=A -- docs/native-starpivot/artifacts/HarmonyPlay-300-BLOCKED-unsigned.app`。完整 SHA 同时记录在 Draft PR。源码由暂存索引导出到独立短路径，构建后逐文件比对，只有 OHPM 重写的锁文件有 CRLF 与 LF 差异。
+对应 Git 提交为最后一次更新此 APP 的提交，可运行 `git log -1 --format=%H -- docs/native-starpivot/artifacts/HarmonyPlay-300-BLOCKED-unsigned.app`。完整 SHA 同时记录在 Draft PR。源码由暂存索引导出到独立短路径，构建后逐文件比对，只有 OHPM 重写的锁文件有 CRLF 与 LF 差异。
 
 ## 运行边界
 
@@ -20,10 +20,14 @@
 | 本机 HDC 单次授权与只读网络快照、日志滚动和导出 | IMPLEMENTED_NOT_DEVICE_VERIFIED |
 | WLAN 本机地址、路由和指定网络绑定读回 | IMPLEMENTED_NOT_DEVICE_VERIFIED，未证实远端可达或解决旧 ENETUNREACH |
 | 手机自绘页面、花瓣地图入口、单曲选择与 AVPlayer、外部播放器跳转 | IMPLEMENTED_NOT_DEVICE_VERIFIED |
-| iAP2 识别和认证、车机凭据和本轮激活 | BLOCKED_AUTH_PROVIDER。CarSessionCoordinator.ets:68 明确终止。缺少获授权的发送端身份和可用的证书验证实现 |
-| 指定网卡发现、邀请、RTSP 传输及引擎回调 | BLOCKED。未完成同租约 mDNS、控制通道、FD 交接和 Rust 事件分发。WifiLeaseManager.acquire、WifiLease::open 没有来自车机的调用链 |
-| 屏幕、内录、车端导航及音乐、MEDIA_READY 与 STREAMING | BLOCKED。编码和采集模块已编译，未开放启动入口。自绘桌面到编码 Surface、媒体发送、回控、断线自动恢复尚未接通。单独补齐签名或认证仍不足以投送 |
-| 独立系统虚拟屏、全局触摸、第三方私有数据与受保护内容录制 | UNSUPPORTED |
+| iAP2 识别、附件验签、首次配对注册、车机凭据和本轮激活 | BLOCKED_AUTH_PROVIDER。BluetoothTransport.ets:94 调用 accessory.rs:72–75，当前缺少可注册的认证引擎和可信身份交接，详见[认证核查](AUTH_AUDIT.md) |
+| 同一租约的双栈 DNS-SD、邀请、FD 交接及监听释放 | IMPLEMENTED_NOT_DEVICE_VERIFIED，依赖真实热点交接。只使用当前已确认目标和端口 |
+| 加密 RTSP、事件、Wi-Fi iAP2 消息收发、协商、时序与控制反馈 | IMPLEMENTED_NOT_DEVICE_VERIFIED。只实现已登记接收端和强制 SAP 子集，Wi-Fi iAP2 验签仍须由认证引擎执行 |
+| EGL 驻车桌面、可选镜像、硬编、H.264 和授权 PCM 发送、HID 回控 | IMPLEMENTED_NOT_DEVICE_VERIFIED。限主屏、type 100 PCM 和自有播放器。要求明确资源归属，接收端拒绝或设备缺少所需能力时停止 |
+| 端到端投送、车端导航、出声、实际回控 | BLOCKED。上述授权后代码当前不可进入，未验证协议兼容性或系统许可。导航仍是前台跳转，跨应用时会断开 |
+| 第三方全局输入、独立系统虚拟屏、受保护内容、麦克风、后台持续投送及自动重拨 | UNSUPPORTED |
+
+MEDIA_READY 需要实际完成至少两帧视频写入和已选音频的 RTP 提交。之后的 STREAMING 另需收到发送后的加密反馈应答，仅表示发送端进展。TCP 接通、蓝牙 ACK 或本地画面均不会触发这些状态。当前包到不了这两个阶段。
 
 ## 签名及来源
 

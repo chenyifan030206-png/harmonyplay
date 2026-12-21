@@ -5,22 +5,19 @@
 #include <vector>
 
 namespace hp {
-// A lease never falls back to the default network. All calls run on a worker.
-// Descriptors are borrowed only until invalidate. No detach or implicit transfer.
+// Owned by one native runtime. Every successful open transfers one FD to Rust.
 class WifiLease {
-    std::mutex mutex;
     int net;
-    uint32_t owner;
     std::string iface;
-    std::vector<int> descriptors;
+    std::string local, peer;
+    unsigned index;
 
   public:
-    WifiLease(uint32_t generation, int netId, std::string name)
-        : net(netId), owner(generation), iface(std::move(name)) {}
-    ~WifiLease() { invalidate(); }
-    void invalidate();
-    int open(uint32_t generation, const std::string &local, const std::string &peer, uint16_t port, bool udp,
-             uint16_t timingPort = 0);
+    WifiLease(int netId, const char *name, const char *src, const char *dst);
+    bool current() const;
+    bool candidate(const char *addr, bool pin);
+    int open(int mode, uint16_t port);
+    int receive(int fd, uint8_t *out, size_t cap);
 };
 int inspectWifi(int net);
 } // namespace hp

@@ -18,9 +18,17 @@ pub trait AuthorizedProvider {
         signature: &[u8],
     ) -> Option<bool>;
     fn current(&self, generation: u32) -> bool;
+    /// The approved accessory engine owns link reassembly, proof and ACK windows.
+    /// Queue operations are bounded and non-blocking. None means no pending output.
+    fn wifi_rx(&self, generation: u32, event_channel: bool, fragment: &[u8]) -> Result<(), String>;
+    fn wifi_tx(&self, generation: u32) -> Result<Option<Vec<u8>>, String>;
+    fn wifi_written(&self, generation: u32, packet: &[u8]) -> Result<(), String>;
+    /// Must include any Wi-Fi accessory proof required by this profile.
+    fn media_authorized(&self, generation: u32) -> bool;
 }
 /// Must use the current leased transport. Reject non-200 status before returning a body.
 pub trait ControlTransport {
+    fn secure(&mut self, read: [u8; 32], write: [u8; 32]) -> Result<(), String>;
     fn exchange(&mut self, path: &str, body: &[u8]) -> Result<Vec<u8>, String>;
 }
 fn strict_tlv(raw: &[u8]) -> Result<std::collections::HashMap<u8, Vec<u8>>, String> {
@@ -141,6 +149,7 @@ pub fn verify_session<T: ControlTransport>(
     if !provider.current(generation) {
         return Err("stale session".into());
     }
+    transport.secure(keys.read_key, keys.write_key)?;
     let key = X25519KeyPair::generate();
     let mut request = vec![1];
     request.extend_from_slice(&key.public);

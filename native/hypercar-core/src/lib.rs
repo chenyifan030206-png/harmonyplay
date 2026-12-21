@@ -1,6 +1,7 @@
 //! GPL-3.0. Passive RFCOMM subset ported from HyperCar .699 Iap2LinkEngine.kt.
-//! No credential material, identity announcements, activation or authority in this crate.
+//! Authorized Wi-Fi sessions are isolated in runtime and never started from link ACK alone.
 use std::sync::Mutex;
+pub mod accessory;
 pub mod crypto;
 mod h264;
 pub mod session;
@@ -21,6 +22,7 @@ struct Link {
     sequence: u8,
     last_echo: Option<std::time::Instant>,
     written: bool,
+    ack: Vec<u8>,
 }
 fn checksum(s: &[u8]) -> u8 {
     s.iter().fold(0u8, |a, b| a.wrapping_sub(*b))
@@ -149,7 +151,8 @@ impl Link {
                     if frame[6] != self.sequence || !(bare || data) {
                         return Err(-4);
                     }
-                    // This event permits no application traffic. Stop before identification.
+                    // Preserve a data-bearing ACK and coalesced input for the authorized engine.
+                    self.ack = frame;
                     return Ok((3, vec![]));
                 }
                 _ => return Err(-4),
@@ -176,11 +179,13 @@ pub extern "C" fn hp_begin(g: u32) -> bool {
         sequence: 99,
         last_echo: None,
         written: false,
+        ack: vec![],
     });
     true
 }
 #[no_mangle]
 pub extern "C" fn hp_end(g: u32) {
+    accessory::cancel(g);
     if let Ok(mut guard) = ACTIVE.lock() {
         if guard.as_ref().is_some_and(|v| v.generation == g) {
             *guard = None;
@@ -206,6 +211,9 @@ pub unsafe extern "C" fn hp_ingest(
     let Some(link) = guard.as_mut().filter(|l| l.generation == g) else {
         return -1;
     };
+    if !link.ack.is_empty() {
+        return -4;
+    }
     // Bytes already queued before the write cannot acknowledge that write.
     if n == 0 && link.offer.is_some() && link.pending.is_empty() {
         link.written = true;
@@ -219,9 +227,6 @@ pub unsafe extern "C" fn hp_ingest(
         Ok((code, data)) => {
             *out = code as u8;
             std::ptr::copy_nonoverlapping(data.as_ptr(), out.add(1), data.len());
-            if code == 3 {
-                *guard = None;
-            }
             data.len() as i32 + 1
         }
         Err(e) => {
@@ -238,3 +243,13 @@ pub unsafe extern "C" fn hp_avcc_matches(data: *const u8, n: usize, w: u32, h: u
         && n <= MAX
         && h264::avcc_dimensions(std::slice::from_raw_parts(data, n)) == Some((w, h))
 }
+
+mod audio_formats;
+mod bplist;
+mod hid;
+mod mdns;
+mod modes;
+mod rtsp;
+pub mod runtime;
+mod streams;
+mod wire;

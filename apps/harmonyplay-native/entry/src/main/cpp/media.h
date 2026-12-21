@@ -35,7 +35,7 @@ class MediaSource final {
     ~MediaSource() { close(); }
     bool configure(int w, int h, int fps, int64_t bitrate);
     OHNativeWindow *surface() const { return window; }
-    bool startMirror(bool allowPlayback);
+    bool startCapture(bool mirror, bool allowPlayback);
     bool requestKeyFrame();
     int error() const { return fault.load(); }
     bool take(uint32_t owner, bool pcm, AccessUnit &out);

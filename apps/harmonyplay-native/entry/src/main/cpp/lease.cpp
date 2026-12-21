@@ -148,37 +148,166 @@ int inspectWifi(int net) {
     Properties after{};
     return snapshot(net, after) && !strcmp(after.ifaceName, p.ifaceName) ? flags : -1;
 }
-int WifiLease::open(uint32_t generation, const std::string &local, const std::string &peer, uint16_t port,
-                    bool udp, uint16_t timingPort) {
-    std::lock_guard<std::mutex> guard(mutex);
+WifiLease::WifiLease(int id, const char *name, const char *src, const char *dst)
+    : net(id), iface(name), local(src), peer(dst), index(if_nametoindex(name)) {}
+bool WifiLease::current() const {
     Properties p{};
-    if (!owner || owner != generation || !port || descriptors.size() >= 32 || !snapshot(net, p) ||
-        iface != p.ifaceName || (timingPort && !udp))
-        return -EINVAL;
-    unsigned scope = if_nametoindex(p.ifaceName);
+    Address a, b;
+    return index && if_nametoindex(iface.c_str()) == index && snapshot(net, p) && iface == p.ifaceName &&
+           a.parse(local.c_str(), index) &&
+           (peer.empty() ? routed(p, a, a)
+                         : (b.parse(peer.c_str(), index) && !a.matches(b, a.width()) && routed(p, a, b)));
+}
+// An invite can supply a missing peer only after its source, local listener and receiver ID match.
+bool WifiLease::candidate(const char *addr, bool pin) {
+    Properties p{};
     Address src, dst;
-    if (!src.parse(local.c_str(), scope, timingPort) || !dst.parse(peer.c_str(), scope, port) ||
-        src.matches(dst, src.width()) || !routed(p, src, dst))
+    if (!current() || !snapshot(net, p) || iface != p.ifaceName || !src.parse(local.c_str(), index) ||
+        !dst.parse(addr, index) || src.matches(dst, src.width()) || !routed(p, src, dst))
+        return false;
+    if (!peer.empty())
+        return peer == addr;
+    if (pin)
+        peer = addr;
+    return true;
+}
+
+// 0 TCP, 1 UDP, 2 TCP listener, 3 timing socket, 4 multicast DNS.
+int WifiLease::open(int mode, uint16_t port) {
+    if (mode < 0 || mode > 4 || ((mode < 2) != (port != 0)) || !current())
         return -ENETUNREACH;
-    int fd = bindLocal(net, src, udp ? SOCK_DGRAM : SOCK_STREAM, timingPort);
-    if (fd < 0)
+    Address src, dst;
+    if (!src.parse(local.c_str(), index) ||
+        (peer.empty() ? (mode != 2 && mode != 4) : !dst.parse(peer.c_str(), index, port)))
+        return -EINVAL;
+    const int family = src.s.ss_family;
+    const bool v6 = family == AF_INET6;
+    int fd;
+    if (mode != 4) {
+        fd = bindLocal(net, src, (mode == 0 || mode == 2) ? SOCK_STREAM : SOCK_DGRAM, 0);
+        if (fd < 0)
+            return fd;
+        if (mode < 2 && connect(fd, dst.addr(), dst.len) < 0 && errno != EINPROGRESS) {
+            int code = -errno;
+            close(fd);
+            return code;
+        }
+        if (mode == 2 && listen(fd, 4) != 0) {
+            close(fd);
+            return -EIO;
+        }
         return fd;
-    if (connect(fd, dst.addr(), dst.len) < 0 && errno != EINPROGRESS) {
-        int rc = -errno;
-        close(fd);
-        return rc;
     }
-    // A pending TCP connect still requires SO_ERROR and peer verification by the session.
-    descriptors.push_back(fd);
+    fd = socket(family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return -errno;
+    NetConn_NetHandle h{net};
+    int one = 1, hops = 255;
+    auto opt = [fd](int level, int key, const auto &value) {
+        return setsockopt(fd, level, key, &value, sizeof(value)) == 0;
+    };
+    bool ok = OH_NetConn_BindSocket(fd, &h) == 0 && opt(SOL_SOCKET, SO_REUSEADDR, one);
+    if (v6) {
+        sockaddr_in6 any{};
+        any.sin6_family = AF_INET6;
+        any.sin6_port = htons(5353);
+        ipv6_mreq join{};
+        join.ipv6mr_interface = index;
+        inet_pton(AF_INET6, "ff02::fb", &join.ipv6mr_multiaddr);
+        ok = ok && opt(IPPROTO_IPV6, IPV6_V6ONLY, one) && opt(IPPROTO_IPV6, IPV6_RECVPKTINFO, one) &&
+             opt(IPPROTO_IPV6, IPV6_RECVHOPLIMIT, one) && opt(IPPROTO_IPV6, IPV6_MULTICAST_IF, index) &&
+             opt(IPPROTO_IPV6, IPV6_MULTICAST_HOPS, hops) &&
+             bind(fd, reinterpret_cast<sockaddr *>(&any), sizeof(any)) == 0 &&
+             opt(IPPROTO_IPV6, IPV6_JOIN_GROUP, join);
+    } else {
+        sockaddr_in any{};
+        any.sin_family = AF_INET;
+        any.sin_port = htons(5353);
+        ip_mreqn join{};
+        join.imr_ifindex = index;
+        memcpy(&join.imr_address, src.bytes, 4);
+        inet_pton(AF_INET, "224.0.0.251", &join.imr_multiaddr);
+        ok = ok && opt(IPPROTO_IP, IP_PKTINFO, one) && opt(IPPROTO_IP, IP_RECVTTL, one) &&
+             opt(IPPROTO_IP, IP_MULTICAST_IF, join) && opt(IPPROTO_IP, IP_MULTICAST_TTL, hops) &&
+             bind(fd, reinterpret_cast<sockaddr *>(&any), sizeof(any)) == 0 &&
+             opt(IPPROTO_IP, IP_ADD_MEMBERSHIP, join);
+    }
+    if (!ok) {
+        close(fd);
+        return -EADDRNOTAVAIL;
+    }
     return fd;
 }
-void WifiLease::invalidate() {
-    std::lock_guard<std::mutex> guard(mutex);
-    owner = 0;
-    for (int fd : descriptors) {
-        shutdown(fd, SHUT_RDWR);
-        close(fd);
+int WifiLease::receive(int fd, uint8_t *out, size_t cap) {
+    sockaddr_storage from{};
+    alignas(cmsghdr) unsigned char meta[256]{};
+    iovec iov{out, cap};
+    msghdr msg{};
+    msg.msg_name = &from;
+    msg.msg_namelen = sizeof(from);
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = meta;
+    msg.msg_controllen = sizeof(meta);
+    auto n = recvmsg(fd, &msg, MSG_DONTWAIT);
+    if (n < 0)
+        return errno == EAGAIN || errno == EINTR ? 0 : -errno;
+    if (n < 12 || (msg.msg_flags & (MSG_CTRUNC | MSG_TRUNC)))
+        return 0;
+    // Before an invitation, accept multicast questions only. No cache entries from unknown senders.
+    if (peer.empty() && (out[2] & 0x80))
+        return 0;
+    auto &a = reinterpret_cast<sockaddr_in &>(from);
+    auto &b = reinterpret_cast<sockaddr_in6 &>(from);
+    char addr[INET6_ADDRSTRLEN]{};
+    if (from.ss_family == AF_INET) {
+        if (a.sin_port != htons(5353) || !inet_ntop(AF_INET, &a.sin_addr, addr, sizeof(addr)))
+            return 0;
+    } else if (from.ss_family != AF_INET6 || b.sin6_port != htons(5353) || b.sin6_scope_id != index ||
+               !inet_ntop(AF_INET6, &b.sin6_addr, addr, sizeof(addr)))
+        return 0;
+    unsigned nic = 0;
+    int hops = 0;
+    for (auto c = CMSG_FIRSTHDR(&msg); c; c = CMSG_NXTHDR(&msg, c)) {
+        if (c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_PKTINFO &&
+            c->cmsg_len >= CMSG_LEN(sizeof(in_pktinfo)))
+            nic = reinterpret_cast<in_pktinfo *>(CMSG_DATA(c))->ipi_ifindex;
+        if (c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == IPV6_PKTINFO &&
+            c->cmsg_len >= CMSG_LEN(sizeof(in6_pktinfo)))
+            nic = reinterpret_cast<in6_pktinfo *>(CMSG_DATA(c))->ipi6_ifindex;
+        if (((c->cmsg_level == IPPROTO_IP && c->cmsg_type == IP_TTL) ||
+             (c->cmsg_level == IPPROTO_IPV6 && c->cmsg_type == IPV6_HOPLIMIT)) &&
+            c->cmsg_len >= CMSG_LEN(sizeof(int)))
+            memcpy(&hops, CMSG_DATA(c), sizeof(hops));
     }
-    descriptors.clear();
+    return hops == 255 && nic == index && candidate(addr, false) ? static_cast<int>(n) : 0;
+}
+extern "C" unsigned hp_select(int bits, int net, const char *iface, const char *peer, char *out, size_t cap) {
+    Properties p{};
+    Address dst;
+    unsigned index = if_nametoindex(iface);
+    if (!index || !snapshot(net, p) || strcmp(iface, p.ifaceName) || (*peer && !dst.parse(peer, index)))
+        return 0;
+    bool found = false;
+    for (int i = 0; i < p.netAddrListSize; ++i) {
+        Address src;
+        if (!src.parse(p.netAddrList[i].address, index) || src.width() != bits ||
+            (*peer ? (src.matches(dst, src.width()) || !routed(p, src, dst)) : !routed(p, src, src)))
+            continue;
+        if (found || !inet_ntop(src.s.ss_family, src.bytes, out, cap))
+            return 0;
+        found = true;
+    }
+    return found ? index : 0;
 }
 } // namespace hp
+extern "C" hp::WifiLease *hp_lease(int id, const char *name, const char *src, const char *dst) {
+    return new hp::WifiLease(id, name, src, dst);
+}
+extern "C" bool hp_candidate(hp::WifiLease *l, const char *addr, bool pin) { return l->candidate(addr, pin); }
+extern "C" void hp_release(hp::WifiLease *l) { delete l; }
+extern "C" bool hp_current(hp::WifiLease *l) { return l->current(); }
+extern "C" int hp_open(hp::WifiLease *l, int mode, uint16_t port) { return l->open(mode, port); }
+extern "C" int hp_dns_read(hp::WifiLease *l, int fd, uint8_t *out, size_t cap) {
+    return l->receive(fd, out, cap);
+}
