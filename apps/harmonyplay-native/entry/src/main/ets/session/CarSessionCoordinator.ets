@@ -7,6 +7,7 @@ import { network } from '../platform/WifiLeaseManager'
 import { journal } from '../diagnostics/GateLog'
 
 export function errorCode(e:Error):number {
+  if (!e) return 0
   const code=(e as BusinessError).code
   return Number.isSafeInteger(code) ? code : 0
 }
@@ -27,6 +28,20 @@ export function describe(e:Error):string {
     case 'IAP2_INGEST_FAILED': return '原生蓝牙帧处理失败'
     case 'SPP_READ_FAILED': return '读取车机蓝牙数据失败'
     case 'SPP_WRITE_FAILED': return '发送蓝牙应答失败'
+    case 'SPP_OVERFLOW': return '蓝牙接收队列超限，已断开'
+    case 'BT_ACCEPT_DISPATCH_FAILED': return '车机已接入，启动握手前发生错误'
+    case 'IAP2_DISPATCH_FAILED': return '蓝牙帧分发失败'
+    case 'IAP2_WRITE_DONE_FAILED': return '蓝牙应答完成处理失败'
+    case 'ACCESSORY_STEP_FAILED': return '附件认证交互失败'
+    case 'HANDOFF_FAILED': return '读取已验证的热点信息失败'
+    case 'WIFI_JOIN_FAILED': return '加入车机网络失败'
+    case 'IAP2_BAD_SYN': return '车机的链路协商参数不兼容'
+    case 'IAP2_BAD_ACK': return '车机确认帧与本轮握手不一致'
+    case 'IAP2_LINK_LOST': return '蓝牙握手已失效'
+    case 'IAP2_IDENTIFICATION': return '附件识别信息无效或被拒绝'
+    case 'IAP2_SEQUENCE': return '附件帧序号或通道不匹配'
+    case 'IAP2_ENDPOINT': return '车机会话端点缺失或冲突'
+    case 'IAP2_PROOF_ORDER': return '附件认证消息顺序错误或车机拒绝'
     case 'BT_EOF': return '车机已关闭蓝牙链路'
     case 'HUKS_FAILED': return '控制器密钥不可用，请核对设备密钥能力与首次配对码'
     case 'CERT_REJECTED': return '附件证书链或证书策略校验失败'
@@ -59,10 +74,13 @@ class CarSessionCoordinator {
     this.render?.('PERMISSION_CHECK','正在核对配对与系统权限',true)
     this.run(ctx,car,profile,transport,g,mode,local,code).catch((e:Error) => {
       if (this.current !== transport) return
-      const known=['LINK_BUSY','BT_DENIED','BT_OFF','WIFI_OFF','UNPAIRED','BT_EOF','IAP2_INVALID_FRAME','ACCESSORY_START_FAILED','NETWORK_CHANGED','NO_SAME_LINK_ROUTE','CANDIDATE_DENIED','WIFI_AMBIGUOUS','INVALID_HANDOFF','RUNTIME_BUSY','ACCESSORY_REJECTED','HUKS_FAILED','CERT_REJECTED','CHALLENGE_REJECTED','PAIR_CODE_REQUIRED','PIN_MISMATCH','WIFI_UNSUPPORTED','IDENTITY_REQUIRED']
+      const known=['SPP_OVERFLOW','IAP2_BAD_SYN','IAP2_BAD_ACK','IAP2_LINK_LOST','IAP2_IDENTIFICATION','IAP2_SEQUENCE','IAP2_ENDPOINT','IAP2_PROOF_ORDER','LINK_BUSY','BT_DENIED','BT_OFF','WIFI_OFF','UNPAIRED','BT_EOF','IAP2_INVALID_FRAME','ACCESSORY_START_FAILED','NETWORK_CHANGED','NO_SAME_LINK_ROUTE','CANDIDATE_DENIED','WIFI_AMBIGUOUS','INVALID_HANDOFF','RUNTIME_BUSY','ACCESSORY_REJECTED','HUKS_FAILED','CERT_REJECTED','CHALLENGE_REJECTED','PAIR_CODE_REQUIRED','PIN_MISMATCH','WIFI_UNSUPPORTED','IDENTITY_REQUIRED']
       const err=e || new Error('SYSTEM_ERROR')
       const stage=known.includes(err.message)?err.message:transport.failureStage()
       const code=errorCode(err)
+      if (code===0) {
+        journal.note(err instanceof TypeError?'EXCEPTION_TYPE':(err instanceof RangeError?'EXCEPTION_RANGE':'NO_NUMERIC_CODE'))
+      }
       const hint=stage==='SYSTEM_ERROR'?describe(err):describe(new Error(stage))
       this.fail(stage,code && stage!=='SYSTEM_ERROR'?hint+' · '+code:hint,code)
     })
@@ -95,11 +113,12 @@ class CarSessionCoordinator {
     await t.authorize(car.id,profile,local,code,ctx.filesDir)
     if(t!==this.current) return
     const handoff=credentials(g,car.id,profile)
-    if (handoff.length!==2) throw new Error('INVALID_HANDOFF')
+    if (handoff.length!==3) throw new Error('INVALID_HANDOFF')
+    t.handoffTaken()
     journal.note('BT_ACCESSORY_VERIFIED')
     this.deadline(t,45000,'WIFI_TIMEOUT')
     this.render?.('WIFI_JOIN','请确认系统 WLAN 连接提示',true)
-    const joining=network.acquire(handoff[0],handoff[1],()=>{
+    const joining=network.acquire(handoff[0],handoff[1],handoff[2],()=>{
       if (this.current===t) this.fail('NETWORK_CHANGED','车机网络已变化，已断开',0)
     })
     handoff.length=0
@@ -107,11 +126,16 @@ class CarSessionCoordinator {
     if (t!==this.current) return
     clearTimeout(this.timer)
     journal.note('WIFI_LEASED',link.flags)
-    if (!runSession(g,link.netId,link.iface,mode)) throw new Error('RUNTIME_BUSY')
+    let started=false
+    try { started=runSession(g,link.netId,link.iface,mode) }
+    catch(e) { this.fail('SESSION_START_FAILED','无法启动原生会话',errorCode(e as Error));return }
+    if (!started) throw new Error('RUNTIME_BUSY')
     this.poll=setInterval(()=>{
       if (t!==this.current) return
       for(let i=0;i<8;i++){
-        const event=pollSession(g,localMedia.displayState())
+        let event=0
+        try { event=pollSession(g,localMedia.displayState()) }
+        catch(e) { this.fail('SESSION_POLL_FAILED','无法读取会话状态，已断开',errorCode(e as Error));return }
         if (!event) return
         if (event<0) {
           const codes=['','SESSION_ENDED','LEASE_LOST','SOCKET_FAILED','MDNS_INVITE_FAILED','RTSP_REJECTED',

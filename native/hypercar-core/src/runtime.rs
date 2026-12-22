@@ -20,6 +20,7 @@ pub struct Handoff {
     pub profile: String,
     pub ssid: String,
     pub psk: String,
+    pub security: u8,
     pub peer: Option<IpAddr>,
     pub endpoint: Option<u16>,
     pub receiver_id: String,
@@ -60,7 +61,8 @@ pub(crate) fn offer(h: Handoff) -> Result<()> {
         || h.ssid.is_empty()
         || h.ssid.len() > 32
         || h.psk.is_empty()
-        || h.psk.len() > 64
+        || !matches!(h.security, 2..=4)
+        || h.psk.len() > 63
         || h.ssid.contains('\0')
         || h.psk.contains('\0')
         || h.endpoint == Some(0)
@@ -99,6 +101,7 @@ unsafe extern "C" fn hp_credentials(
     let out = std::slice::from_raw_parts_mut(buf, cap);
     out[..h.ssid.len()].copy_from_slice(h.ssid.as_bytes());
     out[33..33 + h.psk.len()].copy_from_slice(h.psk.as_bytes());
+    out[97] = h.security;
     h.ssid = String::new();
     h.psk = String::new();
     true

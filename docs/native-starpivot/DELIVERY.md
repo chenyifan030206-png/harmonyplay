@@ -1,15 +1,19 @@
-# 交付回执 · 0.3.1（301）
+# 交付回执 · 0.3.2（302）
 
 **BLOCKED_SIGNING · IMPLEMENTED_NOT_DEVICE_VERIFIED**。工程已编译、链接和打包。当前没有可直接安装的签名包，未确认车端投送结果。未执行设备、模拟器、实车或额外运行测试，未上传 AppTest，未合并或发行。
 
-[唯一未签名 Release APP](artifacts/HarmonyPlay-301-BLOCKED-unsigned.app) · 2,186,109 字节
+[唯一未签名 Release APP](artifacts/HarmonyPlay-302-BLOCKED-unsigned.app) · 2,192,142 字节
 
 | 对象 | SHA-256 |
 |---|---|
-| APP | `88e873b87dd5d228061e7e2eb09e5a4a89588e0bd947fee92e140f6cc2fef63e` |
-| 内含 entry-default.hap | `035ed71c27933c33e42f35eac2cc3469fe70f6f8256275ae82a05421cea733e9` |
+| APP | `5daf563c7e7467494f4e97f13e4e93b0347c5fdb8feabfc70ea2e8308df64702` |
+| 内含 entry-default.hap | `d8de73bc53c3301a41c594fce409fc5efe4542459fbbc4b3803902adc7c3173e` |
 
-对应 Git 提交为最后一次更新此 APP 的提交，可运行 `git log -1 --format=%H -- docs/native-starpivot/artifacts/HarmonyPlay-301-BLOCKED-unsigned.app`。完整 SHA 同时记录在 Draft PR。源码由暂存索引导出到独立短路径，构建后逐文件比对，只有 OHPM 重写的锁文件有 CRLF 与 LF 差异。
+对应 Git 提交为最后一次更新此 APP 的提交，可运行 `git log -1 --format=%H -- docs/native-starpivot/artifacts/HarmonyPlay-302-BLOCKED-unsigned.app`。完整 SHA 同时记录在 Draft PR。源码由暂存索引导出到独立短路径，构建后逐文件比对，只有 OHPM 重写的锁文件有 CRLF 与 LF 差异。
+
+## 302 接入与认证复核
+
+提前提交首读，附件认证时串行连续收包，增加有界缓冲和协商后的空闲 ACK。修正控制版本 1 的识别顺序，处理重复协商、重复端点和 IDC23 无线最终确认。热点声明 4 时按 SAE 申请，禁止回退 PSK。无线认证出站队列清空、相关命令应答完成后才提交绑定。旧日志只能确定蓝牙握手所在的失败区间，见[逐段核查](AUTH_AUDIT.md#302-接入后核查)。
 
 ## 301 蓝牙握手修复
 
@@ -33,10 +37,10 @@
 | 端到端投送、车端导航、出声、实际回控 | IMPLEMENTED_NOT_DEVICE_VERIFIED。仅核对源码与构建，未验证协议兼容性或系统许可。导航仍是前台跳转，跨应用时会断开 |
 | 第三方全局输入、独立系统虚拟屏、受保护内容、麦克风、后台持续投送及自动重拨 | UNSUPPORTED |
 
-MEDIA_READY 需要实际完成至少两帧视频写入和已选音频的 RTP 提交。之后的 STREAMING 另需收到发送后的加密反馈应答，仅表示发送端进展。TCP 接通、蓝牙 ACK 或本地画面均不会触发这些状态。301 没有设备运行证据。
+MEDIA_READY 需要实际完成至少两帧视频写入和已选音频的 RTP 提交。之后的 STREAMING 另需收到发送后的加密反馈应答，仅表示发送端进展。TCP 接通、蓝牙 ACK 或本地画面均不会触发这些状态。302 没有设备运行证据。
 
 ## 签名及来源
 
-AppScope 保留 com.chenyifan.harmonyplay.nativeprobe。301 为本轮工程选择，未查询后台最高版本。build-profile.json5 的 signingConfigs 为空。DevEco 报 No signingConfig found for product default。对内嵌 HAP 执行官方 verify-app 返回 1，signature not found。未取用 SDK 示例证书或其他应用的密钥。历史云签名流程与测试上传绑定，本轮在上传之前停止。
+AppScope 保留 com.chenyifan.harmonyplay.nativeprobe。302 为本轮工程选择，未查询后台最高版本。build-profile.json5 的 signingConfigs 为空。DevEco 报 No signingConfig found for product default。对内嵌 HAP 执行官方 verify-app 返回 1，signature not found。未取用 SDK 示例证书或其他应用的密钥。历史云签名流程与测试上传绑定，本轮在上传之前停止。
 
 详细位置见 [源码映射](SOURCE_MAP.md)、[构建](BUILD.md)、[权限](PERMISSIONS.md)、[使用说明](USER_GUIDE_CN.md) 和 [许可](LICENSES.md)。

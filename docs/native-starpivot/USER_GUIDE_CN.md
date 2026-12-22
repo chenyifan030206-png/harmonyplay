@@ -35,8 +35,10 @@
 
 点“导出脱敏记录”，选择保存位置，生成 HarmonyPlay-events.txt。文件包括最近 128 条事件。未授权 HDC 不妨碍蓝牙、地图或本机音乐。
 
-## 0.3.1 蓝牙连接提示
+## 0.3.2 蓝牙连接提示
 
 “蓝牙已接入”只表示车机已接入手机的蓝牙通道。导出记录中 IAP2_LINK_STARTED 表示本机已启动握手，SPP_FIRST_RX 表示收到首批数据。DETECT_ECHO_PENDING 或 SYN_ACK_PENDING 表示准备回写，只有对应的 WRITTEN 事件才表示写入完成。IAP2_LINK_ACK 表示收到符合本轮协商的应答，之后才开始附件验证。
 
 若出现 LINK_BUSY、IAP2_BEGIN_FAILED、SPP_READ_FAILED、IAP2_INGEST_FAILED 或 SPP_WRITE_FAILED，分别对应链路占用、初始化、接收、原生帧处理或发送问题。此时无需更换配对码。末列 0 可能表示没有可用的数值错误码。
+
+302 会在没有数字错误码时追加异常类别，请结合相同尝试号下的下一条失败事件阅读。IAP2_BAD_SYN 表示协商参数不兼容，IAP2_BAD_ACK 表示应答与本次握手不匹配。IAP2_IDENTIFICATION 指设备识别，CERT_REJECTED 和 CHALLENGE_REJECTED 分别指附件证书与挑战验证。只有配对阶段的错误才需要进一步核对注册信息。日志可包含升级前的旧尝试，导出文件顶部显示当前应用版本。

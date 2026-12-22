@@ -292,7 +292,7 @@ struct Index {
         Row() {
           Text('连测匣').fontSize(28).fontWeight(FontWeight.Bold).fontColor(Color.White)
           Blank()
-          Text('BMW   /   0.3.1').fontSize(15).fontColor('#92E2CF')
+          Text('BMW   /   0.3.2').fontSize(15).fontColor('#92E2CF')
         }.width('100%')
         if (this.wide) {
           Row({space:16}) {

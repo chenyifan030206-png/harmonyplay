@@ -181,7 +181,9 @@ impl AuthorizedProvider for Provider {
     }
     fn persist_verified(&self) -> R<()> {
         self.check(self.g)?;
-        if self.wifi.lock().unwrap().ready() {
+        let wifi = self.wifi.lock().unwrap();
+        if wifi.ready() && wifi.drained() {
+            drop(wifi);
             self.commit()?
         }
         Ok(())
@@ -233,11 +235,16 @@ pub fn start(n: Negotiation, io: &BluetoothIo) -> R<Handoff> {
         if bt.ready() && bt.drained() && bt.route.id.is_some() && bt.route.wifi.is_some() {
             break;
         }
-        bt.receive(&io.receive()?)?
+        let input = io.receive()?;
+        if input.is_empty() {
+            bt.idle()?;
+        } else {
+            bt.receive(&input)?;
+        }
     }
     let accessory = bt.fingerprint()?;
     let receiver_id = bt.route.id.ok_or("receiver")?;
-    let (ssid, psk) = bt.route.wifi.ok_or("network")?;
+    let (ssid, psk, security) = bt.route.wifi.ok_or("network")?;
     let mut hash = Sha256::new();
     hash.update(b"HarmonyPlay.pin.v1");
     hash.update(accessory);
@@ -279,11 +286,12 @@ pub fn start(n: Negotiation, io: &BluetoothIo) -> R<Handoff> {
         profile: n.profile,
         ssid,
         psk,
+        security,
         peer: bt.route.peer,
         endpoint: bt.route.port,
         receiver_id,
         sender_id: n.local,
-        version: "0.3.0".into(),
+        version: "0.3.2".into(),
         provider: Box::new(provider),
     })
 }

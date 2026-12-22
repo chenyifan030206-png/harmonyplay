@@ -51,8 +51,19 @@ napi_value Link(napi_env e, napi_callback_info info) {
                                        "PAIR_CODE_REQUIRED",
                                        "PIN_MISMATCH",
                                        "WIFI_UNSUPPORTED",
-                                       "IDENTITY_REQUIRED"};
-        napi_throw_error(e, nullptr, errors[n >= -8 ? -n : 1]);
+                                       "IDENTITY_REQUIRED",
+                                       "IAP2_IDENTIFICATION",
+                                       "IAP2_SEQUENCE",
+                                       "IAP2_ENDPOINT",
+                                       "IAP2_PROOF_ORDER",
+                                       "IAP2_INVALID_FRAME"};
+        napi_throw_error(e, nullptr, errors[n < 0 && n >= -13 ? -n : 1]);
+        return nullptr;
+    }
+    if (n < 0) {
+        const char *reason = n == -1 ? "IAP2_LINK_LOST" : n == -3 ? "IAP2_BAD_SYN" :
+                             n == -4 ? "IAP2_BAD_ACK" : "IAP2_INVALID_FRAME";
+        napi_throw_error(e, nullptr, reason);
         return nullptr;
     }
     if (n < 1 || static_cast<size_t>(n) > response.size() ||
@@ -96,7 +107,7 @@ napi_value Runtime(napi_env e, napi_callback_info info) {
         }
         std::array<uint8_t, 98> b{};
         bool ok = hp_credentials(g, first, second, b.data(), b.size());
-        if (napi_create_array_with_length(e, ok ? 2 : 0, &result) != napi_ok)
+        if (napi_create_array_with_length(e, ok ? 3 : 0, &result) != napi_ok)
             return Fail(e);
         if (ok) {
             for (unsigned i = 0; i < 2; ++i) {
@@ -105,6 +116,9 @@ napi_value Runtime(napi_env e, napi_callback_info info) {
                     napi_set_element(e, result, i, part) != napi_ok)
                     return Fail(e);
             }
+            if (napi_create_string_utf8(e, b[97] == 4 ? "SAE" : "PSK", NAPI_AUTO_LENGTH, &part) != napi_ok ||
+                napi_set_element(e, result, 2, part) != napi_ok)
+                return Fail(e);
             b.fill(0);
         }
         return result;

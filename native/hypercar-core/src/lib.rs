@@ -56,7 +56,7 @@ impl Link {
         let mut control = 0;
         for desc in p[10..].chunks_exact(3) {
             let id = desc[0] as usize;
-            if id == 0 || seen[id] {
+            if seen[id] || (id == 0 && desc[1] == 0) {
                 return Err(-3);
             }
             seen[id] = true;
@@ -71,7 +71,14 @@ impl Link {
             return Err(-3);
         }
         self.sequence = self.sequence.wrapping_add(1);
-        let mut reply = packet.to_vec();
+        // Reserved link-session aliases are not negotiable data channels.
+        let mut reply = packet[..19].to_vec();
+        for desc in p[10..].chunks_exact(3).filter(|d| d[0] != 0) {
+            reply.extend_from_slice(desc);
+        }
+        reply.push(0);
+        let length = reply.len() as u16;
+        reply[2..4].copy_from_slice(&length.to_be_bytes());
         reply[4] = 0xc0;
         reply[5] = self.sequence;
         reply[6] = packet[5];

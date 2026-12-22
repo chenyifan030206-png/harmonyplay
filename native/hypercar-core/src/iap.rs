@@ -54,9 +54,24 @@ fn field0(b: &[u8]) -> R<&[u8]> {
         _ => Err("proof parameter".into()),
     }
 }
+fn identification(b: &[u8]) -> R<()> {
+    if b.is_empty() {
+        return Err("identification".into());
+    }
+    let f = fields(b).map_err(|_| "identification")?;
+    for k in [6, 7] {
+        if get(&f, k)
+            .map_err(|_| "message list")?
+            .is_some_and(|v| v.len() % 2 != 0)
+        {
+            return Err("message list".into());
+        }
+    }
+    Ok(())
+}
 #[derive(Default)]
 pub struct Route {
-    pub wifi: Option<(String, String)>,
+    pub wifi: Option<(String, String, u8)>,
     pub id: Option<String>,
     pub port: Option<u16>,
     pub peer: Option<IpAddr>,
@@ -68,10 +83,11 @@ impl Route {
         let ssid = text(get(f, offset)?.ok_or("SSID")?)?;
         let psk = text(get(f, offset + 1)?.ok_or("PSK")?)?;
         let security = get(f, if legacy { 3 } else { 4 })?.ok_or("security")?;
-        if !matches!(security, [2] | [3]) || ssid.len() > 32 || !(8..=63).contains(&psk.len()) {
+        if !matches!(security, [2] | [3] | [4]) || ssid.len() > 32 || !(8..=63).contains(&psk.len())
+        {
             return Err("unsupported network".into());
         }
-        let value = (ssid, psk);
+        let value = (ssid, psk, security[0]);
         if self.wifi.as_ref().is_some_and(|old| old != &value) {
             return Err("network changed".into());
         }
@@ -80,7 +96,23 @@ impl Route {
     }
     fn endpoint(&mut self, b: &[u8]) -> R<()> {
         let f = fields(b)?;
-        if self.id.is_some() || get(&f, 8)?.is_some_and(|v| v != [0]) {
+        if self.id.is_some() {
+            let mut repeated = Self::default();
+            repeated.endpoint(b)?;
+            if self.id != repeated.id
+                || self.key != repeated.key
+                || self.port != repeated.port
+                || self.peer != repeated.peer
+                || repeated
+                    .wifi
+                    .as_ref()
+                    .is_some_and(|v| Some(v) != self.wifi.as_ref())
+            {
+                return Err("endpoint conflict".into());
+            }
+            return Ok(());
+        }
+        if get(&f, 8)?.is_some_and(|v| v != [0]) {
             return Err("unsupported session".into());
         }
         self.id = Some(text(get(&f, 3)?.ok_or("receiver ID")?)?);
@@ -109,7 +141,7 @@ impl Route {
         if let Some(group) = get(&f, 1)? {
             let nested = fields(group)?;
             let legacy = nested.iter().any(|(id, v)| *id == 3 && v.len() == 1);
-            if get(&nested, 0)?.is_some() {
+            if get(&nested, if legacy { 1 } else { 0 })?.is_some() {
                 self.credentials(&nested, legacy)?
             }
             for (id, raw) in nested {
@@ -166,6 +198,10 @@ pub struct Protocol {
     local: String,
     id9: bool,
     uuid: String,
+    last_write: Instant,
+    idle_ms: u128,
+    identification_requested: bool,
+    deferred_identifications: u8,
     deadline: Instant,
     link: Option<Link>,
 }
@@ -196,6 +232,10 @@ impl Protocol {
             local,
             id9,
             uuid,
+            last_write: Instant::now(),
+            idle_ms: 1000,
+            identification_requested: false,
+            deferred_identifications: 0,
             deadline: Instant::now(),
             link: None,
         };
@@ -220,6 +260,7 @@ impl Protocol {
         self.seq = reply[5];
         self.written_seq = self.seq;
         self.window = syn[10];
+        self.idle_ms = word(&syn[15..]).clamp(100, 10_000) as u128;
         self.ack = syn[5];
         self.max = word(&syn[11..]) - 10;
         if desc[2] == 1 {
@@ -229,6 +270,20 @@ impl Protocol {
             self.phase = Phase::Identification;
             self.message(0x1d00, &[])
         }
+    }
+    // Only RFCOMM uses this clock. Never consume a sequence number or
+    // claim unsent data when keeping a quiet, negotiated link alive.
+    pub fn idle(&mut self) -> R<()> {
+        if self.sent.is_some_and(|t| t.elapsed().as_secs() >= 6) {
+            return Err("challenge".into());
+        }
+        if !self.ready() && self.deadline.elapsed().as_secs() >= 40 {
+            return Err("link timeout".into());
+        }
+        if self.expected.is_none() && self.last_write.elapsed().as_millis() >= self.idle_ms {
+            self.packet(&[], 0)?;
+        }
+        Ok(())
     }
     fn enqueue(&mut self, data: Vec<u8>, event: u16) -> R<()> {
         if self.queue.len() >= 64 {
@@ -302,18 +357,30 @@ impl Protocol {
         if p.bytes != bytes {
             return Err("write mismatch".into());
         }
+        self.last_write = Instant::now();
         if bytes == DETECT {
             self.detect_sent = true
         } else if bytes[4] == 192 {
-            self.syn_written = true
+            self.syn_written = self
+                .link
+                .as_ref()
+                .and_then(|l| l.offer.as_ref())
+                .is_some_and(|o| o.reply == bytes)
         } else if bytes.len() > 10 {
             self.written_seq = bytes[5];
             self.outstanding += 1
         }
         match p.event {
+            0x1d00 => self.identification_requested = true,
             0xaa02 => self.sent = Some(Instant::now()),
             0xaa05 => {
-                if !self.identified && (self.expected.is_some() || !self.id9) {
+                // Unsolicited identification updates are acknowledged only
+                // after the challenge succeeds. They never satisfy 1D00.
+                while self.deferred_identifications > 0 {
+                    self.message(0x1d02, &[])?;
+                    self.deferred_identifications -= 1;
+                }
+                if !self.identified {
                     self.phase = Phase::Identification;
                     self.message(0x1d00, &[])?
                 } else {
@@ -322,6 +389,8 @@ impl Protocol {
             }
             0x1d02
                 if self.phase == Phase::Identification
+                    && self.identified
+                    && self.identification_requested
                     && self.key.is_some()
                     && self.challenge.is_empty() =>
             {
@@ -350,7 +419,10 @@ impl Protocol {
         self.queue.is_empty() && self.sending.is_none()
     }
     pub fn ready(&self) -> bool {
-        self.phase == Phase::Ready && self.key.is_some() && self.challenge.is_empty()
+        self.phase == Phase::Ready
+            && self.identified
+            && self.key.is_some()
+            && self.challenge.is_empty()
     }
     pub fn fingerprint(&self) -> R<[u8; 32]> {
         if !self.ready() {
@@ -361,13 +433,11 @@ impl Protocol {
     fn handle(&mut self, id: u16, b: &[u8]) -> R<()> {
         match (self.phase, id) {
             (Phase::Identification, 0x1d01) if !self.identified => {
-                let f = fields(b)?;
-                for k in [6, 7] {
-                    let v = get(&f, k)?.ok_or("message list")?;
-                    if v.is_empty() || v.len() % 2 != 0 {
-                        return Err("message list".into());
-                    }
+                // A coalesced unsolicited update cannot answer an unsent 1D00.
+                if !self.identification_requested {
+                    return Ok(());
                 }
+                identification(b)?;
                 self.identified = true;
                 self.message(0x1d02, &[])?;
                 if self.key.is_none() {
@@ -375,6 +445,18 @@ impl Protocol {
                     self.message(0xaa00, &[])?
                 }
             }
+            (Phase::Certificate | Phase::Challenge | Phase::Accepted, 0x1d01) => {
+                identification(b)?;
+                if self.deferred_identifications >= 4 {
+                    return Err("identification".into());
+                }
+                self.deferred_identifications += 1;
+            }
+            (Phase::Ready, 0x1d01) => {
+                identification(b)?;
+                self.message(0x1d02, &[])?;
+            }
+            (_, 0x1d03) => return Err("identification".into()),
             (Phase::Certificate, 0xaa06) if !self.serial => {
                 self.serial = true;
                 self.message(0xaa00, &[])?
@@ -453,8 +535,8 @@ impl Protocol {
                 return Err("checksum".into());
             }
             if self.phase == Phase::Syn {
-                if f[4] == 128 && n > 10 && self.link.is_none() {
-                    let mut link = Link {
+                if f[4] == 128 && n > 10 {
+                    let mut link = self.link.take().unwrap_or_else(|| Link {
                         generation: 1,
                         pending: vec![],
                         offer: None,
@@ -462,8 +544,20 @@ impl Protocol {
                         last_echo: None,
                         written: false,
                         ack: vec![],
-                    };
-                    let reply = link.syn(&f).map_err(|_| "syn")?;
+                    });
+                    let repeated = link.offer.as_ref().is_some_and(|o| o.bytes == f);
+                    let mut reply = link.syn(&f).map_err(|_| "syn")?;
+                    reply[10] = 32;
+                    let end = reply.len() - 1;
+                    reply[end] = checksum(&reply[9..end]);
+                    link.offer.as_mut().ok_or("syn")?.reply = reply.clone();
+                    if !repeated {
+                        self.syn_written = false;
+                    }
+                    // Coalesce queued retries. Only an actual write of this
+                    // exact offer can arm the acknowledgement check.
+                    self.queue
+                        .retain(|p| p.bytes.len() < 9 || p.bytes[4] != 192);
                     self.enqueue(reply, 0)?;
                     self.link = Some(link);
                     continue;
@@ -473,6 +567,32 @@ impl Protocol {
                 }
                 let link = self.link.take().ok_or("syn")?;
                 let offer = link.offer.ok_or("syn")?;
+                if self.id9 && self.expected.is_some() && f[4] == 192 {
+                    // IDC23 may finish Wi-Fi negotiation with SYN|ACK.
+                    // Match the entire session table and both sequence numbers.
+                    if f[7] != 0
+                        || f[6] != offer.reply[5]
+                        || f[5] != offer.bytes[5].wrapping_add(1)
+                        || n != offer.reply.len()
+                        || f[19..n - 1] != offer.reply[19..n - 1]
+                        || f[9] != 1
+                        || !(1..=127).contains(&f[10])
+                        || word(&f[11..]) < n.max(24)
+                    {
+                        return Err("ack".into());
+                    }
+                    self.queue
+                        .retain(|p| p.bytes.len() < 9 || p.bytes[4] != 192);
+                    self.begin(&offer.bytes, &offer.reply)?;
+                    self.ack = f[5];
+                    let mut ack = vec![255, 90, 0, 9, 64, self.written_seq, self.ack, 0];
+                    ack.push(checksum(&ack));
+                    self.queue.push_front(Packet {
+                        bytes: ack,
+                        event: 0,
+                    });
+                    continue;
+                }
                 if f[4] != 64
                     || f[6] != offer.reply[5]
                     || f[5] != offer.bytes[5].wrapping_add(u8::from(n > 9))
@@ -480,6 +600,8 @@ impl Protocol {
                 {
                     return Err("ack".into());
                 }
+                self.queue
+                    .retain(|p| p.bytes.len() < 9 || p.bytes[4] != 192);
                 self.begin(&offer.bytes, &offer.reply)?;
             }
             if f[4] != 64 {

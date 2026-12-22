@@ -21,8 +21,8 @@
 
 ## 鸿蒙调用链
 
-1. [BluetoothTransport.ets](../../apps/harmonyplay-native/entry/src/main/ets/platform/BluetoothTransport.ets#L93) 只接受用户选中的系统配对设备。链路 ACK、合并载荷和剩余字节经 [accessory.rs](../../native/hypercar-core/src/accessory.rs#L121) 直接交给 [engine.rs](../../native/hypercar-core/src/engine.rs#L190)。已删除等待外部注册的入口。工作线程与 ArkTS 通过有界通道交接，SPP 全部分段写完才推进发送状态。
-2. [iap.rs](../../native/hypercar-core/src/iap.rs#L361) 按控制版本进入识别或 AA00。AA06 触发重新取证。证书通过后才生成本轮随机挑战，AA02 写完成后计时。AA03 验签通过才允许 AA05，失败即关闭，不复用其他轮次的证书验证结论。解析 5703、4301 的热点、接收端标识、端口、地址及可选公钥。SSID 和密码仅用于当前候选网络。
+1. [BluetoothTransport.ets](../../apps/harmonyplay-native/entry/src/main/ets/platform/BluetoothTransport.ets#L93) 只接受用户选中的系统配对设备。链路 ACK、合并载荷和剩余字节经 [accessory.rs](../../native/hypercar-core/src/accessory.rs#L121) 直接交给 [engine.rs](../../native/hypercar-core/src/engine.rs#L190)。已删除等待外部注册的入口。工作线程与 ArkTS 通过有界通道交接，SPP 帧写完才推进发送状态。
+2. [iap.rs](../../native/hypercar-core/src/iap.rs#L433) 按控制版本进入识别或 AA00。AA06 触发重新取证。证书通过后才生成本轮随机挑战，AA02 写完成后计时。AA03 验签通过才允许 AA05，失败即关闭，不复用其他轮次的证书验证结论。解析 5703、4301 的热点、接收端标识、端口、地址及可选公钥。SSID 和密码仅用于当前候选网络。
 3. [certificate.rs](../../native/hypercar-core/src/certificate.rs#L182) 解析 DER 或 CMS，选择唯一非 CA 附件证书。核对 IPA_、签发日期、有效期策略、用途、未知关键扩展和 MFi 3 能力扩展。仅信任冻结版本两份公开签发者集合的直接签名。EC 使用 P-256，RSA 按旧 iAP 策略检查签发日。兼容上游限定的旧能力字段和缺少正数前缀的 ECDSA 签名，仍对原证书正文验签。没有引入 Android 的通用证书路径构建或任意 ASN.1 修复。
 4. [identity.cpp](../../apps/harmonyplay-native/entry/src/main/cpp/identity.cpp#L30) 生成或打开 HarmonyPlay.Controller.v1。仅使用 Ed25519 公钥和签名，Rust 在发送前复验本机签名。HUKS 拒绝、格式不符或已绑定密钥丢失时停止。不会从 Android 复制私钥。
 5. [session.rs](../../native/hypercar-core/src/session.rs#L144) 对无绑定目标执行 Pair-Setup M1–M6。[srp6a.rs](../../native/hypercar-core/src/srp6a.rs) 和 [M6 验证](../../native/hypercar-core/src/session.rs#L504) 核对服务器证明、加密信封及签名。随后首次和重连均执行 Pair-Verify M1–M4，核对 4301 中声明的公钥、接收端 ID 和 M2 签名。M4 后在原 TCP 切换加密，再核对 SAP 证书及公钥交换签名。绑定冲突时没有自动重注册路径。
@@ -31,3 +31,18 @@
 ## 适配范围
 
 本次保留上轮强制 SAP，且要求 Wi-Fi iAP2 独立完成证明。未提供 SAP、无线附件认证静默、不同链路用不同附件公钥、要求额外双向认证、无有效 4301 目标或仅支持不兼容热点安全类型时会停止。上游部分 BMW 档案使用不同顺序或认证组合。未启用历史绑定迁移或兼容降级。未验证具体车辆能否提供用户可获得的配对码，也未证明车机会接受 HarmonyOS 的真实身份声明。
+
+## 302 接入后核查
+
+300 的四次 IDC23 记录在 BT_ACCEPTED 后分别经过 5、0、3、1 毫秒出现 SYSTEM_ERROR 0。该事件由旧版 [CarSessionCoordinator](../../apps/harmonyplay-native/entry/src/main/ets/session/CarSessionCoordinator.ets) 兜底生成。未列入白名单的异常进入 SYSTEM_ERROR，缺少安全整数 code 时回填 0。旧版 LINK_BUSY、无数字码的 ArkTS 异常都符合这一条件。旧版发送长度判断会抛出已列入白名单的 IAP2_INVALID_FRAME，单独无法解释这四条记录。缺少首读结果和调用位置，无法从历史导出反推唯一异常。没有将原始用户日志加入仓库。
+
+| 环节 | 源码核对与 302 行为 |
+|---|---|
+| 接入、首读和回写 | [鸿蒙 Socket 文档](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/js-apis-bluetooth-socket/) 要求同一套接字串行读取，不混用订阅模式。核对配对目标后先发起首读，再关监听和刷新页面。附件阶段限 256 块、128 KiB，读失败、溢出、取消都停止。系统读到零字节仍是 EOF。 |
+| Detect、SYN 与 ACK | 对照 [Iap2LinkEngine](https://github.com/fw867/hypercar/blob/7cedbc82472d970ce42202c85f46a423f4e27489/app/src/main/java/io/github/hypercar/iap2/Iap2LinkEngine.kt#L986-L1082)。蓝牙保持被动，忽略可选的保留通道别名，拒绝重复 ID 和无效控制通道。相同 SYN 重发原回复，新 SYN 更换序号。裸 ACK 或携带首个控制数据的 ACK 都要匹配本轮已写回复。附件交互等待期间按协商间隔发送真实裸 ACK，空闲时钟不产生接收数据。 |
+| 蓝牙证明、识别 | [Iap2SenderSession](https://github.com/fw867/hypercar/blob/7cedbc82472d970ce42202c85f46a423f4e27489/app/src/main/java/io/github/hypercar/iap2/Iap2SenderSession.kt#L397-L491) 在先认证路径仍会请求识别。302 修正 IDC23 跳过该请求的问题。提前更新不能替代新请求的回复。识别体非空，消息清单如存在必须唯一且按双字节编码。证书、挑战及 AA05 不省略。 |
+| 端点与网络 | 对照 [Iap2Messages](https://github.com/fw867/hypercar/blob/7cedbc82472d970ce42202c85f46a423f4e27489/app/src/main/java/io/github/hypercar/iap2/Iap2Messages.kt#L422-L513) 与 CarWifiJoinPolicy。支持无 BSSID 的旧式凭据组。允许同一端点重复，拒绝冲突。向鸿蒙候选网络传递 PSK 或 SAE，仍要求本轮真实凭据及接收端标识。 |
+| 建立加密控制 | 核对 session.rs、srp6a.rs、identity.cpp、certificate.rs 与 rtsp.rs。保留首次 M6 和每次 M2、M4、SAP 证明。已绑定车机仍需核验签名和绑定范围。 |
+| 无线附件与持久化 | 对照 [WifiIap2Protocol](https://github.com/fw867/hypercar/blob/7cedbc82472d970ce42202c85f46a423f4e27489/app/src/main/java/io/github/hypercar/iap2/WifiIap2Protocol.kt#L90-L99)。无线声明窗口 32，处理重复或替换 SYN。仅 IDC23 无线通道接受同会话表、正确序号且已写回复的最终 SYN 偕 ACK。该分支只完成链路协商。蓝牙、SAP、无线证明仍需同一附件密钥。写入绑定前检查无线出站队列与待应答命令。 |
+
+仍有兼容边界。未移植 HyperCar 全部链路重传、认证中完整重启、旧式仅 5703 的发现回退及多组无线参数组合。认证交接结束后不继续运行上游长期蓝牙业务循环。遇到不支持的组合会停止。仅进行了编译、链接和包内核对。

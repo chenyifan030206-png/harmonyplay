@@ -3,7 +3,7 @@
 ## 构建输入
 
 - 从独立分支检出完整仓库到短路径，例如 D:\HPProduct。用 apps/harmonyplay-native 作为 DevEco 工程。旧根目录的工程不参与。
-- 使用 DevEco Studio 26.0.1.450 自带 Node、JBR、OHPM、Hvigor、CMake、Ninja、Clang、NDK sysroot 与 HarmonyOS Release SDK 26.0.1.130。目标 26.0.1，最低 6.1.1(24)，phone，arm64-v8a。应用 0.3.1 / 301，entry 内部模块版本跟随模板 1.0.0。
+- 使用 DevEco Studio 26.0.1.450 自带 Node、JBR、OHPM、Hvigor、CMake、Ninja、Clang、NDK sysroot 与 HarmonyOS Release SDK 26.0.1.130。目标 26.0.1，最低 6.1.1(24)，phone，arm64-v8a。应用 0.3.2 / 302，entry 内部模块版本跟随模板 1.0.0。
 - 需 Rustup 及 1.90.0 Windows GNU 主机工具链，其自带 MinGW 用于编译主机侧依赖。目标静态库通过 OHOS 标准库编译，最终链接由 DevEco 完成。Cargo.lock 锁定依赖，首次构建需要访问 crates.io 和 raw.githubusercontent.com。build-release.ps1 获取冻结 HyperCar 的 mfi2-accessory-ca.pem 和 mfi3-accessory-ca.pem，逐文件核对脚本固定的 SHA-256 后供 Rust 编译。离线可将同一提交、LF 原始字节的两份公开 CA 文件置于 native/hypercar-core/target/hp-trust/。请先执行脚本，单独 cargo build 不会下载证书。
 
 在仓库根目录的 PowerShell 7 执行以下命令。若 Studio 目录不同，替换参数即可。

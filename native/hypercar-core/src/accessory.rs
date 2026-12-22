@@ -128,6 +128,17 @@ unsafe extern "C" fn hp_auth_start(
                     "binding verification" | "key mismatch" => -6,
                     "unsupported network" => -7,
                     "identity" => -8,
+                    "identification" | "message list" => -9,
+                    "sequence" | "wrong channel" | "ack ahead of write" | "ack channel" => -10,
+                    "receiver ID"
+                    | "port"
+                    | "receiver key"
+                    | "unsupported session"
+                    | "network changed"
+                    | "endpoint conflict" => -11,
+                    "unexpected proof or endpoint" | "proof parameter" => -12,
+                    "header" | "checksum" | "CSM" => -13,
+                    "binding read" | "binding size" => -6,
                     _ => -1,
                 };
                 let _ = io.tx.send(Request::Failed(code));
@@ -172,7 +183,9 @@ unsafe extern "C" fn hp_auth_step(
         return -1;
     };
     if let Some(read) = e.waiting.take() {
-        if read != (n > 0) {
+        // An empty response to Read is a clock tick. Only a completed
+        // write request may report write completion.
+        if !read && n > 0 {
             return -1;
         }
         let response = if read {

@@ -214,7 +214,7 @@ impl<'a> Channel<'a> {
         if let Some(id) = &self.session {
             extra.push_str(&format!("Session: {id}\r\n"))
         }
-        self.send(format!("{method} {path} RTSP/1.0\r\nCSeq: {}\r\nUser-Agent: HarmonyPlay/0.3.0\r\n{extra}Content-Type: {mime}\r\nContent-Length: {}\r\n\r\n",self.seq,body.len()),body)?;
+        self.send(format!("{method} {path} RTSP/1.0\r\nCSeq: {}\r\nUser-Agent: HarmonyPlay/0.3.2\r\n{extra}Content-Type: {mime}\r\nContent-Length: {}\r\n\r\n",self.seq,body.len()),body)?;
         self.pending = Some((self.seq, Instant::now()));
         Ok(())
     }

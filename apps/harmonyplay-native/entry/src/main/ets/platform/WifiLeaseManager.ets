@@ -55,12 +55,12 @@ export class WifiLeaseManager {
     return ((bits&1)?'有':'无')+' / '+((bits&2)?'有':'未确认')+' / '+((bits&4)?'已读回':'未确认')
   }
   // Only callable with a current verified handoff. No SSID/PSK persistence or manual endpoint entry.
-  async acquire(ssid:string,psk:string,lost:()=>void):Promise<Link> {
-    if (this.busy || this.watch || !ssid || !psk) throw new Error('INVALID_HANDOFF')
+  async acquire(ssid:string,psk:string,security:string,lost:()=>void):Promise<Link> {
+    if (this.busy || this.watch || !ssid || !psk || !['PSK','SAE'].includes(security)) throw new Error('INVALID_HANDOFF')
     this.busy=true
     const g=++this.generation
     try {
-      const id=await wifi.addCandidateConfig({ssid:ssid,preSharedKey:psk,securityType:wifi.WifiSecurityType.WIFI_SEC_TYPE_PSK})
+      const id=await wifi.addCandidateConfig({ssid:ssid,preSharedKey:psk,securityType:security==='SAE'?wifi.WifiSecurityType.WIFI_SEC_TYPE_SAE:wifi.WifiSecurityType.WIFI_SEC_TYPE_PSK})
       if (id<0) throw new Error('CANDIDATE_DENIED')
       if (this.generation!==g) { await wifi.removeCandidateConfig(id); throw new Error('CANCELLED') }
       this.candidate=id
