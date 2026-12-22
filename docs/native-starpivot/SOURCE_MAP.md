@@ -14,7 +14,7 @@
 
 | 上游与依赖 | 本工程 | 范围 |
 |---|---|---|
-| iap2/Iap2Bluetooth.kt 的 BluetoothAdapter、BluetoothServerSocket、BluetoothSocket、系统配对 | ets/platform/BluetoothTransport.ets | 安全 SPP、配对与入站目标双重核对、分段异步读写、关闭晚到连接。只做被动接入 |
+| iap2/Iap2Bluetooth.kt 的 BluetoothAdapter、BluetoothServerSocket、BluetoothSocket、系统配对 | ets/platform/BluetoothTransport.ets | 安全 SPP、配对与入站目标双重核对、分片接收、按帧异步写入、关闭晚到连接。只做被动接入 |
 | iap2/Iap2LinkEngine.kt 的输入队列与序号 | native/hypercar-core/src/lib.rs，cpp/bridge.cpp | 检测帧、校验和、纯 SYN、会话描述符、重复协商、写完成后匹配 ACK。终点为链路 ACK |
 | Iap2SenderSession.kt、WifiIap2Protocol.kt、Mfi3AccessoryVerifier.kt | ets/platform/BluetoothTransport.ets、native/hypercar-core/src/accessory.rs、session.rs | 真实 SPP 读写、有界队列和认证接口。由 engine.rs、iap.rs、certificate.rs 和 cpp/identity.cpp 实现附件校验、热点交接与控制器签名，见[认证复核](AUTH_AUDIT.md) |
 | HyperCarRepo.kt、Android Service、coroutines | ets/session/CarSessionCoordinator.ets、ets/EntryAbility.ets、runtime.rs | 前台单次、取消、超时、手动重连。按代次和目标核对交接，候选网络由用户确认。Rust 工作线程不访问 ArkTS，界面轮询有界队列，丢弃迟到按键 |

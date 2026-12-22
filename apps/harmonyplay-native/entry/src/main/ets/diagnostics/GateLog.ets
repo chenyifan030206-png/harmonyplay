@@ -77,7 +77,7 @@ class GateLog {
     } catch { this.dirty=true }
   }
   report(): string {
-    return 'HarmonyPlay 0.3.0 / 300\nattempt generation elapsed_ms source event error\n' +
+    return 'HarmonyPlay 0.3.1 / 301\nattempt generation elapsed_ms source event error\n' +
       (this.dirty ? 'PERSISTENCE_ERROR\n' : '') + this.rows.join('\n') + '\n'
   }
 }

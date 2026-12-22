@@ -22,6 +22,11 @@ export function describe(e:Error):string {
     case 'BT_OFF': return '请在系统设置中打开经典蓝牙'
     case 'WIFI_OFF': return '请在系统设置中打开 WLAN'
     case 'UNPAIRED': return '请先在系统蓝牙设置中配对并重新选择车机'
+    case 'LINK_BUSY': return '上一轮蓝牙链路尚未释放'
+    case 'IAP2_BEGIN_FAILED': return '无法启动原生蓝牙握手'
+    case 'IAP2_INGEST_FAILED': return '原生蓝牙帧处理失败'
+    case 'SPP_READ_FAILED': return '读取车机蓝牙数据失败'
+    case 'SPP_WRITE_FAILED': return '发送蓝牙应答失败'
     case 'BT_EOF': return '车机已关闭蓝牙链路'
     case 'HUKS_FAILED': return '控制器密钥不可用，请核对设备密钥能力与首次配对码'
     case 'CERT_REJECTED': return '附件证书链或证书策略校验失败'
@@ -54,8 +59,12 @@ class CarSessionCoordinator {
     this.render?.('PERMISSION_CHECK','正在核对配对与系统权限',true)
     this.run(ctx,car,profile,transport,g,mode,local,code).catch((e:Error) => {
       if (this.current !== transport) return
-      const known=['BT_DENIED','BT_OFF','WIFI_OFF','UNPAIRED','BT_EOF','IAP2_INVALID_FRAME','ACCESSORY_START_FAILED','NETWORK_CHANGED','NO_SAME_LINK_ROUTE','CANDIDATE_DENIED','WIFI_AMBIGUOUS','INVALID_HANDOFF','RUNTIME_BUSY','ACCESSORY_REJECTED','HUKS_FAILED','CERT_REJECTED','CHALLENGE_REJECTED','PAIR_CODE_REQUIRED','PIN_MISMATCH','WIFI_UNSUPPORTED','IDENTITY_REQUIRED']
-      this.fail(known.includes(e.message)?e.message:'SYSTEM_ERROR',describe(e),errorCode(e))
+      const known=['LINK_BUSY','BT_DENIED','BT_OFF','WIFI_OFF','UNPAIRED','BT_EOF','IAP2_INVALID_FRAME','ACCESSORY_START_FAILED','NETWORK_CHANGED','NO_SAME_LINK_ROUTE','CANDIDATE_DENIED','WIFI_AMBIGUOUS','INVALID_HANDOFF','RUNTIME_BUSY','ACCESSORY_REJECTED','HUKS_FAILED','CERT_REJECTED','CHALLENGE_REJECTED','PAIR_CODE_REQUIRED','PIN_MISMATCH','WIFI_UNSUPPORTED','IDENTITY_REQUIRED']
+      const err=e || new Error('SYSTEM_ERROR')
+      const stage=known.includes(err.message)?err.message:transport.failureStage()
+      const code=errorCode(err)
+      const hint=stage==='SYSTEM_ERROR'?describe(err):describe(new Error(stage))
+      this.fail(stage,code && stage!=='SYSTEM_ERROR'?hint+' · '+code:hint,code)
     })
     return id
   }

@@ -32,6 +32,9 @@ function closeServer(id:number):void {
 }
 
 export class BluetoothTransport {
+  // Only fixed operation names may reach the diagnostic journal.
+  private operation:string='SYSTEM_ERROR'
+  failureStage():string { return this.operation }
   private listener:number = -1
   private fd:number = -1
   private cancelled:boolean = false
@@ -82,13 +85,24 @@ export class BluetoothTransport {
     }
     throw new Error('CANCELLED')
   }
+  private async readFrame():Promise<ArrayBuffer> {
+    if (this.cancelled) throw new Error('CANCELLED')
+    this.operation='SPP_READ_FAILED'
+    const data=await socket.sppReadAsync(this.fd)
+    if (this.cancelled) throw new Error('CANCELLED')
+    if (data.byteLength===0) throw new Error('BT_EOF')
+    this.operation='SYSTEM_ERROR'
+    return data
+  }
   private async writeFrame(result:Uint8Array):Promise<void> {
-    const max=socket.getMaxTransmitDataSize(this.fd)
-    if(max<=0 || result.length<=1) throw new Error('IAP2_INVALID_FRAME')
-    for(let offset=1;offset<result.length;offset+=max) {
-      if(this.cancelled) throw new Error('CANCELLED')
-      await socket.sppWriteAsync(this.fd,result.slice(offset,offset+max).buffer as ArrayBuffer)
-    }
+    if (this.cancelled) throw new Error('CANCELLED')
+    // This listener only accepts SPP_RFCOMM. Its SDK transmit limit is zero
+    // (unlimited). Send one bounded native reply, excluding the bridge tag.
+    if (result.length<=1 || result.length>65536) throw new Error('IAP2_INVALID_FRAME')
+    this.operation='SPP_WRITE_FAILED'
+    await socket.sppWriteAsync(this.fd,result.buffer.slice(1) as ArrayBuffer)
+    if (this.cancelled) throw new Error('CANCELLED')
+    this.operation='SYSTEM_ERROR'
   }
   async authorize(target:string,profile:string,local:string,code:string,dir:string):Promise<void> {
     if (this.cancelled || !authStart(this.generation,target,profile,local,code,dir)) throw new Error('ACCESSORY_START_FAILED')
@@ -99,23 +113,32 @@ export class BluetoothTransport {
       if(result[0]===3) return
       if(result[0]===0) await new Promise<void>(resolve=>setTimeout(resolve,15))
       else if(result[0]===1) {
-        input=await socket.sppReadAsync(this.fd)
-        if (!input.byteLength) throw new Error('BT_EOF')
+        input=await this.readFrame()
       } else if(result[0]===2) await this.writeFrame(result)
       else throw new Error('IAP2_INVALID_FRAME')
     }
     throw new Error('CANCELLED')
   }
   async handshake():Promise<void> {
-    if (this.cancelled || !begin(this.generation)) throw new Error('LINK_BUSY')
+    if (this.cancelled) throw new Error('CANCELLED')
+    this.operation='IAP2_BEGIN_FAILED'
+    if (!begin(this.generation)) throw new Error('LINK_BUSY')
+    journal.note('IAP2_LINK_STARTED')
+    let first=true
     while (!this.cancelled) {
-      let input = await socket.sppReadAsync(this.fd)
-      if (input.byteLength === 0) throw new Error('BT_EOF')
+      let input=await this.readFrame()
+      if (first) {
+        journal.note('SPP_FIRST_RX')
+        first=false
+      }
       while (!this.cancelled) {
+        this.operation='IAP2_INGEST_FAILED'
         const result = new Uint8Array(ingest(this.generation,input))
+        this.operation='SYSTEM_ERROR'
         if (result[0] === 0) break
         if (result[0] === 3) return
         if (result[0] !== 1 && result[0] !== 2) throw new Error('IAP2_INVALID_FRAME')
+        journal.note(result[0]===1?'DETECT_ECHO_PENDING':'SYN_ACK_PENDING')
         await this.writeFrame(result)
         if (this.cancelled) break
         journal.note(result[0] === 1 ? 'DETECT_ECHO_WRITTEN' : 'SYN_ACK_WRITTEN')

@@ -1,15 +1,21 @@
-# 交付回执 · 0.3.0（300）
+# 交付回执 · 0.3.1（301）
 
 **BLOCKED_SIGNING · IMPLEMENTED_NOT_DEVICE_VERIFIED**。工程已编译、链接和打包。当前没有可直接安装的签名包，未确认车端投送结果。未执行设备、模拟器、实车或额外运行测试，未上传 AppTest，未合并或发行。
 
-[唯一未签名 Release APP](artifacts/HarmonyPlay-300-BLOCKED-unsigned.app) · 2,185,521 字节
+[唯一未签名 Release APP](artifacts/HarmonyPlay-301-BLOCKED-unsigned.app) · 2,186,109 字节
 
 | 对象 | SHA-256 |
 |---|---|
-| APP | `cfe148eb988650b29467912ef6d181c3ad0112e8f61ffc7e4267d43085588646` |
-| 内含 entry-default.hap | `11d0080c5d7965011a1a0bd6a47800437a70c0b0349bc8fa726ebcdf669c0d34` |
+| APP | `88e873b87dd5d228061e7e2eb09e5a4a89588e0bd947fee92e140f6cc2fef63e` |
+| 内含 entry-default.hap | `035ed71c27933c33e42f35eac2cc3469fe70f6f8256275ae82a05421cea733e9` |
 
-对应 Git 提交为最后一次更新此 APP 的提交，可运行 `git log -1 --format=%H -- docs/native-starpivot/artifacts/HarmonyPlay-300-BLOCKED-unsigned.app`。完整 SHA 同时记录在 Draft PR。源码由暂存索引导出到独立短路径，构建后逐文件比对，只有 OHPM 重写的锁文件有 CRLF 与 LF 差异。
+对应 Git 提交为最后一次更新此 APP 的提交，可运行 `git log -1 --format=%H -- docs/native-starpivot/artifacts/HarmonyPlay-301-BLOCKED-unsigned.app`。完整 SHA 同时记录在 Draft PR。源码由暂存索引导出到独立短路径，构建后逐文件比对，只有 OHPM 重写的锁文件有 CRLF 与 LF 差异。
+
+## 301 蓝牙握手修复
+
+300 的四次 IDC23 日志都在 BT_ACCEPTED 后 0–5 毫秒记录 SYSTEM_ERROR 0，没有首个应答写完或链路 ACK。旧版将无数值错误码的未分类异常记为 0，无法从中确定具体抛错点。未进入配对码校验或 Wi-Fi 交接。
+
+[BluetoothTransport.ets](../../apps/harmonyplay-native/entry/src/main/ets/platform/BluetoothTransport.ets) 仅监听安全 RFCOMM。[华为 socket 文档](https://developer.huawei.com/consumer/cn/doc/harmonyOS-references/js-apis-bluetooth-socket/) 规定该类型 getMaxTransmitDataSize 返回 0 表示不限长。旧代码会拒绝发送并抛出 IAP2_INVALID_FRAME，这与日志中的通用错误标签不同。301 不再调用该查询，剥离桥接标记后按帧串行异步写入，仍等待真实 ACK。已从打包的 ABC 核对旧调用已移除。不能据此断定旧日志的唯一原因或实车恢复。
 
 ## 运行边界
 
@@ -27,10 +33,10 @@
 | 端到端投送、车端导航、出声、实际回控 | IMPLEMENTED_NOT_DEVICE_VERIFIED。仅核对源码与构建，未验证协议兼容性或系统许可。导航仍是前台跳转，跨应用时会断开 |
 | 第三方全局输入、独立系统虚拟屏、受保护内容、麦克风、后台持续投送及自动重拨 | UNSUPPORTED |
 
-MEDIA_READY 需要实际完成至少两帧视频写入和已选音频的 RTP 提交。之后的 STREAMING 另需收到发送后的加密反馈应答，仅表示发送端进展。TCP 接通、蓝牙 ACK 或本地画面均不会触发这些状态。没有设备运行证据。
+MEDIA_READY 需要实际完成至少两帧视频写入和已选音频的 RTP 提交。之后的 STREAMING 另需收到发送后的加密反馈应答，仅表示发送端进展。TCP 接通、蓝牙 ACK 或本地画面均不会触发这些状态。301 没有设备运行证据。
 
 ## 签名及来源
 
-AppScope 保留 com.chenyifan.harmonyplay.nativeprobe。300 为本轮工程选择，未查询后台最高版本。build-profile.json5 的 signingConfigs 为空。DevEco 报 No signingConfig found for product default。对内嵌 HAP 执行官方 verify-app 返回 1，signature not found。未取用 SDK 示例证书或其他应用的密钥。历史云签名流程与测试上传绑定，本轮在上传之前停止。
+AppScope 保留 com.chenyifan.harmonyplay.nativeprobe。301 为本轮工程选择，未查询后台最高版本。build-profile.json5 的 signingConfigs 为空。DevEco 报 No signingConfig found for product default。对内嵌 HAP 执行官方 verify-app 返回 1，signature not found。未取用 SDK 示例证书或其他应用的密钥。历史云签名流程与测试上传绑定，本轮在上传之前停止。
 
 详细位置见 [源码映射](SOURCE_MAP.md)、[构建](BUILD.md)、[权限](PERMISSIONS.md)、[使用说明](USER_GUIDE_CN.md) 和 [许可](LICENSES.md)。
