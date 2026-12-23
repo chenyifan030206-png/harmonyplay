@@ -17,3 +17,6 @@ local.properties
 .private/
 dist/
 entry/src/main/ets/Build.ts
+
+native/hypercar-core/target/
+apps/harmonyplay-native/**/.cxx/

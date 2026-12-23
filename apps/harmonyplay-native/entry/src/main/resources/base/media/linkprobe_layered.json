@@ -1,0 +1,6 @@
+{
+  "layered-image": {
+    "background": "$media:linkprobe_background",
+    "foreground": "$media:linkprobe_foreground"
+  }
+}
