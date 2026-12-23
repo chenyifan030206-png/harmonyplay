@@ -127,20 +127,39 @@ void MediaSource::receive(OH_AVBuffer *buf, bool pcm, int64_t stamp) {
     if (!enabled || fault)
         return;
     data += a.offset;
-    if (!pcm && (a.flags & AVCODEC_BUFFER_FLAGS_CODEC_DATA)) {
-        if (data[0] == 1 && !hp_avcc_matches(data, a.size, width, height)) {
-            fault = -6;
+    bool key = !pcm && (a.flags & AVCODEC_BUFFER_FLAGS_SYNC_FRAME);
+    if (!pcm && (a.flags & AVCODEC_BUFFER_FLAGS_CODEC_DATA || key)) {
+        // Some encoders coalesce Annex B parameter sets and an IDR.
+        // Distinguish a real slice from a configuration-only callback.
+        bool sps = false, pps = false, idr = false;
+        for (int32_t i = 0; i + 3 < a.size && data[0] != 1; ++i) {
+            if (data[i] || data[i + 1] || data[i + 2] != 1)
+                continue;
+            const auto kind = data[i + 3] & 31;
+            sps |= kind == 7;
+            pps |= kind == 8;
+            idr |= kind == 5;
+        }
+        if (sps && pps) {
+            config.assign(data, data + a.size);
+            needKey = true;
+            if (!idr)
+                return;
+            key = true;
+        } else if (a.flags & AVCODEC_BUFFER_FLAGS_CODEC_DATA) {
+            if (data[0] != 1 || !hp_avcc_matches(data, a.size, width, height)) {
+                fault = -6;
+                return;
+            }
+            config.assign(data, data + a.size);
+            needKey = true;
             return;
         }
-        config.assign(data, data + a.size);
-        needKey = true;
-        return;
     }
     auto &last = pcm ? audioPts : videoPts;
     const int64_t pts = pcm ? stamp / 1000 : a.pts;
     if (pts < 0 || pts <= last)
         return;
-    bool key = !pcm && (a.flags & AVCODEC_BUFFER_FLAGS_SYNC_FRAME);
     auto &q = pcm ? audio : video;
     if (!pcm) {
         if (key || q.size() >= 4) {

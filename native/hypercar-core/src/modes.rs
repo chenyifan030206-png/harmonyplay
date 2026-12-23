@@ -351,12 +351,32 @@ impl Modes {
         if !fields[0].current || audio && !fields[1].current {
             return None;
         }
-        for r in next.resources.iter_mut().take(if audio { 2 } else { 1 }) {
+        Some(next)
+    }
+    pub fn matches_owner(&self, id: i64, entity: Option<i64>) -> bool {
+        match id {
+            1 => entity == Some(self.resources[0].current),
+            2 if self.audio => entity == Some(self.resources[1].current),
+            _ => true,
+        }
+    }
+    pub fn claim_audio(&mut self) -> Option<()> {
+        let r = &mut self.resources[1];
+        if self.audio && (!r.borrows.is_empty() || !r.take_by(1, USER_INITIATED, ANYTIME, ANYTIME))
+        {
+            return None;
+        }
+        Some(())
+    }
+    pub fn claim(&mut self) -> Option<()> {
+        let mut next = self.resources.clone();
+        for r in next.iter_mut().take(if self.audio { 2 } else { 1 }) {
             if !r.borrows.is_empty() || !r.take_by(1, USER_INITIATED, ANYTIME, ANYTIME) {
                 return None;
             }
         }
-        Some(next)
+        self.resources = next;
+        Some(())
     }
     pub fn owned(&self) -> bool {
         self.resources[0].current == 1 && (!self.audio || self.resources[1].current == 1)

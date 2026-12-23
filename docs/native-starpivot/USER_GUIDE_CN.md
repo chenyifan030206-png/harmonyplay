@@ -35,14 +35,20 @@
 
 点“导出脱敏记录”，选择保存位置，生成 HarmonyPlay-events.txt。文件包括最多 128 条事件。未授权 HDC 不妨碍蓝牙、地图或本机音乐。
 
-## 0.3.3 蓝牙连接提示
+## 0.3.4 蓝牙连接提示
 
 “蓝牙已接入”只表示车机已接入手机的蓝牙通道。导出记录中 IAP2_LINK_STARTED 表示本机已启动握手，SPP_FIRST_RX 表示收到首批数据。DETECT_ECHO_PENDING 或 SYN_ACK_PENDING 表示准备回写，只有对应的 WRITTEN 事件才表示写入完成。IAP2_LINK_ACK 表示收到符合本轮协商的应答，之后才开始附件验证。
 
 若出现 LINK_BUSY、IAP2_BEGIN_FAILED、SPP_READ_FAILED、IAP2_INGEST_FAILED 或 SPP_WRITE_FAILED，分别对应链路占用、初始化、接收、原生帧处理或发送问题。此时无需更换配对码。末列 0 可能表示没有可用的数值错误码。
 
-303 会在没有数字错误码时追加异常类别，请结合相同尝试号下的下一条失败事件阅读。IAP2_BAD_SYN 表示协商参数不兼容，IAP2_BAD_ACK 表示应答与本次握手不匹配。IAP2_IDENTIFICATION 指设备识别，CERT_REJECTED 和 CHALLENGE_REJECTED 分别指附件证书与挑战验证。只有配对阶段的错误才需要进一步核对注册信息。日志可包含升级前的旧尝试，导出文件顶部显示当前应用版本。
+应用会在没有数字错误码时追加异常类别，请结合相同尝试号下的下一条失败事件阅读。IAP2_BAD_SYN 表示协商参数不兼容，IAP2_BAD_ACK 表示应答与本次握手不匹配。IAP2_IDENTIFICATION 指设备识别，CERT_REJECTED 和 CHALLENGE_REJECTED 分别指附件证书与挑战验证。只有配对阶段的错误才需要进一步核对注册信息。日志可包含升级前的旧尝试，导出文件顶部显示当前应用版本。
 
 车机打开连接窗口较慢时请让应用留在前台。初始链路握手后，认证与等待热点交接最多 120 秒。收到旧式热点信息后仍需同意系统 WLAN 提示。应用将尝试在同一车机网络上确认接收端。无唯一目标时会停止。连接期间请保留蓝牙开启。
 
-导出时以 BUILD_303 和相同的尝试号识别本版记录。末列含义由事件决定，接收和发送长度单位为字节。SYN_REPLAY、DATA_REPLAY、GAP_REPLAY 表示重传，IAP2_RESTART 表示重新协商。LEGACY_DISCOVERY 表示进入旧式发现，BT_MAINTAIN 表示交接后继续处理蓝牙。它们都不能证明投送成功。具体事件见[故障定位表](AUTH_AUDIT.md#从-300-导出反推所缺证据)。
+导出时以 BUILD_304 和相同的尝试号识别本版记录。末列含义由事件决定，接收和发送长度单位为字节。SYN_REPLAY、DATA_REPLAY、GAP_REPLAY 表示重传，IAP2_RESTART 表示重新协商。LEGACY_DISCOVERY 表示进入旧式发现，BT_MAINTAIN 表示交接后继续处理蓝牙。它们都不能证明投送成功。具体事件见[故障定位表](AUTH_AUDIT.md#从-300-导出反推所缺证据)。
+
+## IDC23 的 304 日志
+
+按同一尝试号查看。WIFI_SNAPSHOT_CHANGED 表示取网络信息时收到变化，正在重新核对。EVENT_SECURED 表示加密事件通道建立。INFO_ACK 和 DISPLAY_SELECTED 分别表示收到会话信息和选中主屏。INITIAL_MODES_ACK、CLAIM_ACK 是两次资源声明的应答。HID_MODE_WRITTEN 仅表示已发出输入模式请求，镜像或没有匹配设备时不会出现。VIDEO_SOCKET_OPEN 后才应出现 IDC23 的 RECORD_ACK。
+
+WIFI_IAP_REPLY_RX 表示收到有效的二进制链路应答，WIFI_IAP_STALE_REPLY 表示旧协商应答已隔离。RTSP_STATUS 末列为车机返回的 300–599 状态码。VIDEO_IDR_RECOVERY 表示写入偏慢，正在等新关键帧。无线附件或控制通道的单独进度均不代表已投送。详细顺序见[源码核查](IDC23_303_AUDIT_CN.md)。

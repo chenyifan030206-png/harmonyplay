@@ -44,3 +44,7 @@ Gateway.ets:241、ApiServer.ets:884–910 和 1224、AuthGrants.ets:30、116–1
 ## 303 补充
 
 Iap2LinkEngine.kt 的超时、接收窗口与重启逻辑对应 lib.rs、iap.rs。Iap2SenderSession.kt 的 maintainLink、pokeWhileWaiting、重新识别及晚到凭据分支对应 engine.rs、accessory.rs、BluetoothTransport.ets。Iap2EaSessions.kt、Iap2NowPlaying.kt、RouteGuidanceSession.kt 中与本应用能力相符的订阅处理在 bt_business.rs。lease.cpp、mdns.rs 和 runtime.rs 的 Evidence 负责将 5703 发现与晚到 4301 约束到同一会话。详见[核查记录](AUTH_AUDIT.md#303-链路恢复和持续会话)。
+
+## 304 补充
+
+见 [IDC23 调用顺序与固定版本行号](IDC23_303_AUDIT_CN.md)。screen_resource.rs、screen_session.rs 和 airplay.rs 的 ID9 顺序对应 rtsp.rs、modes.rs、hid.rs。wifi_iap2.rs 和 rtsp.rs 的分通道组帧与独立应答对应 iap.rs、engine.rs、session.rs、rtsp.rs。鸿蒙适配涉及 WifiLeaseManager.ets、CarSessionCoordinator.ets、GateLog.ets、runtime.rs、media.cpp 和 streams.rs。

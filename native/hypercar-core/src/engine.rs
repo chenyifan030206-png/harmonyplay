@@ -193,9 +193,12 @@ impl AuthorizedProvider for Provider {
         let k = certificate::verify(cert)?;
         Some(k.fingerprint() == self.accessory && k.sap(transcript, signature))
     }
-    fn wifi_rx(&self, g: u32, _event: bool, b: &[u8]) -> R<()> {
+    fn wifi_epoch(&self) -> u8 {
+        self.wifi.lock().unwrap().epoch()
+    }
+    fn wifi_rx(&self, g: u32, event: bool, reply: Option<u8>, b: &[u8]) -> R<()> {
         self.check(g)?;
-        self.wifi.lock().unwrap().receive(b)
+        self.wifi.lock().unwrap().ingress(event, reply, b)
     }
     fn take_wifi_event(&self) -> Option<u8> {
         self.wifi.lock().unwrap().events.pop_front()
@@ -339,7 +342,7 @@ pub fn start(n: Negotiation, io: &BluetoothIo) -> R<()> {
         endpoint: bt.route.port,
         receiver_id,
         sender_id: n.local,
-        version: "0.3.3".into(),
+        version: "0.3.4".into(),
         provider: Box::new(provider),
     })?;
     io.trace(20)?;

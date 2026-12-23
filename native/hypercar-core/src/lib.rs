@@ -28,6 +28,7 @@ struct Link {
     sequence: u8,
     last_echo: Option<std::time::Instant>,
     written: bool,
+    before_write: usize,
     ack: Vec<u8>,
 }
 fn checksum(s: &[u8]) -> u8 {
@@ -63,8 +64,9 @@ impl Offer {
 }
 impl Link {
     fn syn(&mut self, packet: &[u8]) -> Result<Vec<u8>, i32> {
-        if let Some(old) = &self.offer {
+        if let Some(old) = &mut self.offer {
             if old.bytes == packet {
+                old.sent = None;
                 return Ok(old.reply.clone());
             }
         }
@@ -113,13 +115,8 @@ impl Link {
         let body = &mut reply[9..end];
         body[1] = 127;
         body[2..4].copy_from_slice(&u16::MAX.to_be_bytes());
-        if word(&body[4..]) < 20 {
-            body[4..6].copy_from_slice(&1000u16.to_be_bytes());
-        }
-        let ack = word(&body[6..]).clamp(10, 32767) as u16;
-        body[6..8].copy_from_slice(&ack.to_be_bytes());
-        body[8] = if body[8] == 0 { 4 } else { body[8].min(30) };
-        body[9] = body[9].min(127);
+        // Passive negotiation echoes the peer's timers and retry count,
+        // including zero. Offer::due and Protocol::begin use that same proposal.
         reply[end] = checksum(&reply[9..end]);
         self.offer = Some(Offer {
             bytes: packet.to_vec(),
@@ -129,6 +126,7 @@ impl Link {
             retries: 0,
         });
         self.written = false;
+        self.before_write = self.pending.len();
         Ok(reply)
     }
 
@@ -151,6 +149,7 @@ impl Link {
                     return Err(-2);
                 }
                 self.pending.drain(..6);
+                self.before_write = 0;
                 self.offer = None;
                 self.written = false;
                 if self
@@ -178,10 +177,14 @@ impl Link {
             if checksum(&b[9..n]) != 0 {
                 return Err(-8);
             }
+            // An ACK split across a SYN-ACK write inherits the arrival
+            // side of its first byte, even when only its prefix was buffered.
+            let early = self.before_write != 0;
+            self.before_write = self.before_write.saturating_sub(n);
             let frame: Vec<_> = self.pending.drain(..n).collect();
             match frame[4] {
                 0x80 if n > 10 => return Ok((2, self.syn(&frame)?)),
-                0x40 if self.written => {
+                0x40 if self.written && !early => {
                     let peer = self.offer.as_ref().ok_or(-4)?;
                     let seq = peer.bytes[5];
                     let bare = n == 9 && frame[7] == 0 && frame[5] == seq;
@@ -220,6 +223,7 @@ pub extern "C" fn hp_begin(g: u32) -> bool {
         sequence: 99,
         last_echo: None,
         written: false,
+        before_write: 0,
         ack: vec![],
     });
     true
@@ -256,7 +260,7 @@ pub unsafe extern "C" fn hp_ingest(
         return -4;
     }
     // Bytes already queued before the write cannot acknowledge that write.
-    if n == 0 && link.offer.is_some() && link.pending.is_empty() {
+    if n == 0 && link.offer.is_some() {
         let offer = link.offer.as_mut().unwrap();
         if link.written && offer.sent.is_some() {
             match offer.due() {

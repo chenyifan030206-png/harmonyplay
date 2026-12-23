@@ -175,7 +175,13 @@ extern "C" fn hp_poll(g: u32, player: u32) -> i32 {
     j.playback.store((player >> 2) & 3, Ordering::Relaxed);
     let mut q = j.events.lock().unwrap();
     while let Some((code, at)) = q.pop_front() {
-        if code < 100 || at.elapsed() <= Duration::from_millis(240) {
+        if code >= 0 && !live(g) {
+            continue;
+        }
+        if code < 100
+            || code >= 1000
+            || (j.authorized.load(Ordering::Acquire) && at.elapsed() <= Duration::from_millis(240))
+        {
             return code;
         }
     }
@@ -197,7 +203,12 @@ impl Job {
     fn emit(&self, n: i32) {
         let mut q = self.events.lock().unwrap();
         if n < 0 {
-            q.retain(|v| v.0 < 100)
+            q.retain(|v| v.0 < 100 || v.0 >= 1000)
+        }
+        if (n < 100 || n >= 1000) && q.len() >= 32 {
+            if let Some(i) = q.iter().position(|v| (100..1000).contains(&v.0)) {
+                q.remove(i);
+            }
         }
         if q.len() < 32 || n < 0 {
             q.push_back((n, Instant::now()))
@@ -385,6 +396,13 @@ impl Lease {
         Ok(unsafe { TcpListener::from_raw_fd(self.fd(2, 0)?) })
     }
     pub fn tcp(&self, port: u16) -> Result<TcpStream> {
+        self.tcp_while(port, || Ok(()))
+    }
+    pub fn tcp_while(
+        &self,
+        port: u16,
+        mut progress: impl FnMut() -> Result<()>,
+    ) -> Result<TcpStream> {
         let s = unsafe { TcpStream::from_raw_fd(self.fd(0, port)?) };
         let until = Instant::now() + Duration::from_secs(4);
         while Instant::now() < until && self.active() {
@@ -402,6 +420,7 @@ impl Lease {
                 }
                 break;
             }
+            progress()?;
             thread::sleep(Duration::from_millis(5));
         }
         Err(-3)

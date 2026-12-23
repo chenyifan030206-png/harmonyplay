@@ -335,10 +335,10 @@ impl Output {
             }
         }
         if self.pending.is_empty() {
+            if self.recover && self.last.elapsed() > Duration::from_secs(3) {
+                return Err(-9);
+            }
             if let Some((pts, key, data, cfg)) = self.source.take(false)? {
-                if self.recover && self.last.elapsed() > Duration::from_secs(3) {
-                    return Err(-9);
-                }
                 if self.recover && !key {
                     return Ok(false);
                 }
@@ -378,6 +378,8 @@ impl Output {
                 self.offset = 0;
                 if self.last.elapsed() > Duration::from_millis(160) {
                     self.recover = true;
+                    self.last = Instant::now();
+                    l.emit(30);
                     if !unsafe { hp_draw(self.source.0, focus, l.player(), true) } {
                         return Err(-9);
                     }

@@ -551,7 +551,24 @@ impl Device {
         edges
     }
 }
+pub(crate) fn display_id(v: &Value) -> Option<String> {
+    if let Some(s) = v.as_str() {
+        return (!s.trim().is_empty() && s.len() <= 128).then(|| s.to_ascii_lowercase());
+    }
+    let bytes: [u8; 16] = v.as_bytes()?.try_into().ok()?;
+    let hex = format!("{:032x}", u128::from_be_bytes(bytes));
+    Some(format!(
+        "{}-{}-{}-{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..]
+    ))
+}
+
 pub struct Controls {
+    pub bootstrap: Vec<Value>,
     devices: HashMap<String, Device>,
     size: (u32, u32),
     pub focus: u32,
@@ -581,7 +598,7 @@ impl Controls {
             if (multi && bindings.is_empty())
                 || bindings
                     .iter()
-                    .any(|v| !v.as_str().is_some_and(|a| a.eq_ignore_ascii_case(uuid)))
+                    .any(|v| !display_id(v).is_some_and(|a| a.eq_ignore_ascii_case(uuid)))
             {
                 continue;
             }
@@ -594,7 +611,17 @@ impl Controls {
                 devices.insert(id, device);
             }
         }
+        // Echo only wire IDs whose descriptor and unique screen binding
+        // survived the entire scan (including later conflicting aliases).
+        let bootstrap = device_lists(info)
+            .flatten()
+            .filter_map(|d| d.get("uuid"))
+            .filter(|id| identity(id).is_some_and(|key| devices.contains_key(&key)))
+            .take(MAX_HID_DEVICES)
+            .cloned()
+            .collect();
         Self {
+            bootstrap,
             devices,
             size,
             focus: 0,

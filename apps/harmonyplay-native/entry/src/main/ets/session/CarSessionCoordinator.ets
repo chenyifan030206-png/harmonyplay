@@ -177,6 +177,13 @@ class CarSessionCoordinator {
         }
         if (event>=35 && event<=56) {journal.note('WIFI_'+linkEvent(event-30));continue}
         if (event===20) {journal.note('LEGACY_DNS_RESOLVED');continue}
+        if (event>=21 && event<=32) {
+          const checkpoints=['EVENT_SECURED','INFO_ACK','DISPLAY_SELECTED','INITIAL_MODES_ACK','CLAIM_ACK',
+            'HID_MODE_WRITTEN','VIDEO_SOCKET_OPEN','AUDIO_SETUP_ACK','HID_MODE_REJECTED','VIDEO_IDR_RECOVERY','WIFI_IAP_REPLY_RX','WIFI_IAP_STALE_REPLY']
+          journal.note(checkpoints[event-21])
+          continue
+        }
+        if (event>=1300 && event<=1599) {journal.note('RTSP_STATUS',event-1000);continue}
         if (event>=100) {
           if ((mode&1)===0) localMedia.control(event)
           continue

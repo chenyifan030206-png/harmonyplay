@@ -25,7 +25,14 @@ pub trait AuthorizedProvider {
     fn current(&self, generation: u32) -> bool;
     /// The approved accessory engine owns link reassembly, proof and ACK windows.
     /// Queue operations are bounded and non-blocking. None means no pending output.
-    fn wifi_rx(&self, generation: u32, event_channel: bool, fragment: &[u8]) -> Result<(), String>;
+    fn wifi_epoch(&self) -> u8;
+    fn wifi_rx(
+        &self,
+        generation: u32,
+        event_channel: bool,
+        reply: Option<u8>,
+        fragment: &[u8],
+    ) -> Result<(), String>;
     fn take_wifi_event(&self) -> Option<u8>;
     fn wifi_tx(&self, generation: u32) -> Result<Option<Vec<u8>>, String>;
     fn wifi_written(&self, generation: u32, packet: &[u8]) -> Result<(), String>;

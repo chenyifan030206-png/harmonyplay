@@ -73,7 +73,9 @@ export class WifiLeaseManager {
       }))
       if(g!==this.generation) {w.unregister(()=>{});throw new Error('CANCELLED')}
       this.watch=w
+      let revision=0
       const retire=(id:number):void => {
+        revision++
         if(g===this.generation && this.lease?.netId===id) {
           this.invalidate()
           lost()
@@ -82,18 +84,26 @@ export class WifiLeaseManager {
       w.on('netLost',(h:net.NetHandle) => retire(h.netId))
       w.on('netConnectionPropertiesChange',(p:net.NetConnectionPropertyInfo) => retire(p.netHandle.netId))
       w.on('netAvailable',(h:net.NetHandle) => {
+        revision++
         if(this.lease && h.netId!==this.lease.netId) retire(this.lease.netId)
       })
       const deadline=mono()+12000
       while(g===this.generation && mono()<deadline) {
-        if((await wifi.getLinkedInfo()).ssid===ssid) {
-          const link=await this.read(g)
+        // A loss or property change before lease publication must invalidate
+        // the in-flight snapshot too, even if the replacement reuses the SSID.
+        const snapshot=revision
+        if((await wifi.getLinkedInfo()).ssid===ssid && g===this.generation) {
+          const link=await this.read(g).catch((err:Error)=>{
+            if (snapshot===revision || g!==this.generation || err.message==='WIFI_AMBIGUOUS') throw err
+            return undefined
+          })
           if(link && ((link.flags&7)===7 || (link.flags&56)===56) &&
-             (await wifi.getLinkedInfo()).ssid===ssid && g===this.generation) {
+             (await wifi.getLinkedInfo()).ssid===ssid && g===this.generation && snapshot===revision) {
             this.lease=link
             return link
           }
         }
+        if(g===this.generation && snapshot!==revision) journal.note('WIFI_SNAPSHOT_CHANGED')
         await new Promise<void>(resolve=>setTimeout(resolve,300))
       }
       throw new Error('NO_SAME_LINK_ROUTE')

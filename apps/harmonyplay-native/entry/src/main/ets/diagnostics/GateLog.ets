@@ -56,8 +56,8 @@ class GateLog {
     this.id = randomId(8)
     this.start = mono()
     this.gen = generation
-    this.store?.putSync('active',true)
-    this.note('BUILD_303')
+    try { this.store?.putSync('active',true) } catch { this.dirty=true }
+    this.note('BUILD_304')
     this.note('PERMISSION_CHECK')
     return this.id
   }
@@ -66,11 +66,13 @@ class GateLog {
     this.note('CLEANUP')
     this.id='startup'
     this.gen=0
-    this.start=mono()
+    try { this.start=mono() } catch { this.dirty=true }
   }
   note(code:string, error:number=0):void {
     if (!/^[A-Z0-9_]{1,48}$/.test(code) || !Number.isSafeInteger(error)) return
-    this.rows.push(this.id+' '+this.gen+' '+(mono()-this.start)+' NATIVE_RUNTIME '+code+' '+error)
+    let elapsed=0
+    try { elapsed=mono()-this.start } catch { this.dirty=true; return }
+    this.rows.push(this.id+' '+this.gen+' '+elapsed+' NATIVE_RUNTIME '+code+' '+error)
     // Keep the initial call sequence as well as the tail of a noisy attempt.
     if (this.rows.length>128) {
       if (this.gen>0 && this.rows[0].startsWith(this.id+' ')) this.rows.splice(32,1)
@@ -82,7 +84,7 @@ class GateLog {
     } catch { this.dirty=true }
   }
   report(): string {
-    return 'HarmonyPlay 0.3.3 / 303\nattempt generation elapsed_ms source event error_or_value\n' +
+    return 'HarmonyPlay 0.3.4 / 304\nattempt generation elapsed_ms source event error_or_value\n' +
       (this.dirty ? 'PERSISTENCE_ERROR\n' : '') + this.rows.join('\n') + '\n'
   }
 }

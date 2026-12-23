@@ -201,6 +201,7 @@ pub struct Protocol {
     last_probe: Instant,
     phase: Phase,
     raw: Vec<u8>,
+    event_raw: Vec<u8>,
     control: Vec<u8>,
     queue: VecDeque<Packet>,
     sending: Option<Packet>,
@@ -252,6 +253,7 @@ impl Protocol {
             last_probe: Instant::now(),
             phase: Phase::Syn,
             raw: vec![],
+            event_raw: vec![],
             control: vec![],
             queue: VecDeque::new(),
             sending: None,
@@ -295,6 +297,7 @@ impl Protocol {
         if self.phase == Phase::Syn
             && self.link.is_none()
             && self.raw.is_empty()
+            && self.event_raw.is_empty()
             && self.queue.is_empty()
         {
             self.enqueue(DETECT.to_vec(), 0)?
@@ -523,7 +526,19 @@ impl Protocol {
                 .front()
                 .is_some_and(|p| p.bytes.len() > 10 && p.bytes[4] == 64)
         {
-            return Ok(None);
+            // The window may have filled *after* a multi-fragment
+            // response and its bare ACK were enqueued. Do not advertise
+            // the reserved sequence number of an unsent fragment.
+            let Some(i) = self
+                .queue
+                .iter()
+                .position(|p| p.bytes.len() == 9 && p.bytes[4] == 64)
+            else {
+                return Ok(None);
+            };
+            let mut ack = self.queue.remove(i).ok_or("queue")?;
+            ack.bytes[5] = self.written_seq;
+            self.queue.push_front(ack);
         }
         self.sending = self.queue.pop_front();
         if let Some(p) = self.sending.as_mut() {
@@ -659,6 +674,7 @@ impl Protocol {
             && self.gaps.is_empty()
             && self.control.is_empty()
             && self.raw.is_empty()
+            && self.event_raw.is_empty()
     }
     pub fn ready(&self) -> bool {
         self.phase == Phase::Ready
@@ -769,9 +785,41 @@ impl Protocol {
         }
         Ok(())
     }
+    pub fn epoch(&self) -> u8 {
+        self.epoch
+    }
+    // RTSP control and event requests are two ordered streams. A reply
+    // is a third, self-contained source. Only fully framed packets share
+    // the link state machine. restart() drops the other stream's prefix.
+    pub fn ingress(&mut self, event: bool, reply: Option<u8>, bytes: &[u8]) -> R<()> {
+        if let Some(epoch) = reply {
+            if self.epoch != epoch {
+                return Ok(());
+            }
+            if !crate::rtsp::valid_link_payload(bytes) {
+                return Err("header".into());
+            }
+            let saved = std::mem::take(&mut self.raw);
+            self.receive(bytes)?;
+            if !self.raw.is_empty() {
+                return Err("header".into());
+            }
+            if self.epoch == epoch {
+                self.raw = saved;
+            }
+            return Ok(());
+        }
+        if !event {
+            return self.receive(bytes);
+        }
+        std::mem::swap(&mut self.raw, &mut self.event_raw);
+        let result = self.receive(bytes);
+        std::mem::swap(&mut self.raw, &mut self.event_raw);
+        result
+    }
     pub fn receive(&mut self, b: &[u8]) -> R<()> {
         self.start_clock();
-        if self.raw.len() + b.len() > 131072
+        if self.raw.len() + self.event_raw.len() + b.len() > 131072
             || (!self.ready() && self.deadline.elapsed().as_secs() > 40)
         {
             return Err("link timeout".into());
@@ -828,6 +876,7 @@ impl Protocol {
                         sequence: OsRng.next_u32() as u8,
                         last_echo: None,
                         written: false,
+                        before_write: 0,
                         ack: vec![],
                     });
                     let repeated = link.offer.as_ref().is_some_and(|o| o.bytes == f);

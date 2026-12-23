@@ -2,7 +2,7 @@
 use crate::{
     audio_formats,
     bplist::{self, Value as V},
-    hid::Controls,
+    hid::{display_id, Controls},
     mdns::Service,
     modes::Modes,
     runtime::{write, Lease, Result},
@@ -142,7 +142,9 @@ struct Channel<'a> {
     session: Option<String>,
     pending: Option<(u32, Instant)>,
     event: bool,
-    iap: std::collections::HashMap<u32, Instant>,
+    hid_requests: HashSet<u32>,
+    retired_iap: HashSet<u32>,
+    iap: std::collections::HashMap<u32, (Instant, u8)>,
 }
 impl<'a> Channel<'a> {
     fn new(l: &'a Lease, port: u16) -> Result<Self> {
@@ -156,6 +158,8 @@ impl<'a> Channel<'a> {
             session: None,
             pending: None,
             event: false,
+            hid_requests: Default::default(),
+            retired_iap: Default::default(),
             iap: Default::default(),
         })
     }
@@ -214,7 +218,7 @@ impl<'a> Channel<'a> {
         if let Some(id) = &self.session {
             extra.push_str(&format!("Session: {id}\r\n"))
         }
-        self.send(format!("{method} {path} RTSP/1.0\r\nCSeq: {}\r\nUser-Agent: HarmonyPlay/0.3.3\r\n{extra}Content-Type: {mime}\r\nContent-Length: {}\r\n\r\n",self.seq,body.len()),body)?;
+        self.send(format!("{method} {path} RTSP/1.0\r\nCSeq: {}\r\nUser-Agent: HarmonyPlay/0.3.4\r\n{extra}Content-Type: {mime}\r\nContent-Length: {}\r\n\r\n",self.seq,body.len()),body)?;
         self.pending = Some((self.seq, Instant::now()));
         Ok(())
     }
@@ -247,11 +251,40 @@ impl<'a> Channel<'a> {
             }
         }
     }
+    // Event input mode is fire-and-forget. Only a matching event
+    // response may consume its CSeq. It never completes a control call.
+    fn hid_mode(&mut self, id: V) -> Result<()> {
+        if !self.event || self.cipher.is_none() {
+            return Err(-5);
+        }
+        let body = bplist::encode(&V::dict(vec![
+            ("type", V::str("hidSetInputMode")),
+            (
+                "params",
+                V::dict(vec![("hidInputMode", V::int(0)), ("uuid", id)]),
+            ),
+        ]));
+        self.request("POST", "/command", &body, PLIST)?;
+        self.hid_requests.insert(self.seq);
+        self.pending = None;
+        Ok(())
+    }
     fn flush_iap(&mut self) -> Result<()> {
+        // A restarted proof has a new write window. At most four restarts,
+        // each with at most eight outstanding requests. Never re-use CSeq.
+        let epoch = self.l.h.provider.wifi_epoch();
+        self.iap.retain(|seq, (_, sent_epoch)| {
+            if *sent_epoch == epoch {
+                true
+            } else {
+                self.retired_iap.insert(*seq);
+                false
+            }
+        });
         if self
             .iap
             .values()
-            .any(|t| t.elapsed() > Duration::from_secs(5))
+            .any(|(t, _)| t.elapsed() > Duration::from_secs(5))
         {
             return Err(-12);
         }
@@ -276,7 +309,8 @@ impl<'a> Channel<'a> {
         // iAP ACKs may be needed to unblock a pending SETUP response.
         let pending = self.pending.take();
         self.request("POST", "/command", &body, PLIST)?;
-        self.iap.insert(self.seq, Instant::now());
+        self.iap
+            .insert(self.seq, (Instant::now(), provider.wifi_epoch()));
         self.pending = pending;
         provider.wifi_written(g, &data).map_err(|_| -12)
     }
@@ -291,8 +325,33 @@ impl<'a> Channel<'a> {
             return Ok(None);
         };
         if m.line.starts_with("RTSP/1.0 ") {
-            if self.iap.remove(&m.seq).is_some() {
+            if self.retired_iap.remove(&m.seq)
+                || self
+                    .iap
+                    .get(&m.seq)
+                    .is_some_and(|(_, epoch)| *epoch != self.l.h.provider.wifi_epoch())
+            {
+                self.iap.remove(&m.seq);
+                self.l.emit(32);
+                return Ok(None);
+            }
+            if let Some(status) = m
+                .line
+                .split_whitespace()
+                .nth(1)
+                .and_then(|v| v.parse::<i32>().ok())
+                .filter(|n| (300..=599).contains(n))
+            {
+                self.l.emit(1000 + status);
+            }
+            if self.event && self.hid_requests.remove(&m.seq) {
                 if m.line.split_whitespace().nth(1) != Some("200") || plist(&m.body).is_err() {
+                    self.l.emit(29);
+                }
+                return Ok(None);
+            }
+            if let Some((_, epoch)) = self.iap.remove(&m.seq) {
+                if m.line.split_whitespace().nth(1) != Some("200") {
                     return Err(-12);
                 }
                 if m.session
@@ -300,6 +359,15 @@ impl<'a> Channel<'a> {
                     .is_some_and(|id| Some(id) != self.session.as_ref())
                 {
                     return Err(-12);
+                }
+                if m.body.first() == Some(&0xff) {
+                    let provider = &self.l.h.provider;
+                    provider
+                        .wifi_rx(self.l.h.generation, false, Some(epoch), &m.body)
+                        .map_err(|_| -12)?;
+                    self.l.emit(31);
+                } else {
+                    plist(&m.body).map_err(|_| -12)?;
                 }
                 return Ok(None);
             }
@@ -389,10 +457,13 @@ impl State {
                 .get("params")
                 .and_then(|p| p.get("data"))
                 .and_then(V::as_bytes)
-                .filter(|b| !b.is_empty() && b.len() <= 65535)
+                .filter(|b| b.len() <= 65535)
                 .ok_or(-12)?;
+            if bytes.is_empty() {
+                return Ok(true);
+            }
             l.h.provider
-                .wifi_rx(l.h.generation, event, bytes)
+                .wifi_rx(l.h.generation, event, None, bytes)
                 .map_err(|_| -12)?;
             return Ok(true);
         }
@@ -401,12 +472,12 @@ impl State {
         };
         let p = v.get("params").unwrap_or(v);
         if v.get("displayUUID")
-            .is_some_and(|id| id.as_str() != Some(&self.display))
+            .is_some_and(|id| display_id(id).as_deref() != Some(self.display.as_str()))
         {
             return Ok(false);
         }
         if p.get("displayUUID")
-            .is_some_and(|id| id.as_str() != Some(&self.display))
+            .is_some_and(|id| display_id(id).as_deref() != Some(self.display.as_str()))
         {
             return Ok(false);
         }
@@ -425,9 +496,10 @@ impl State {
             Some("modesChanged") => {
                 let rows = p.get("resources").and_then(V::as_array).ok_or(-7)?;
                 for r in rows {
-                    if matches!(r.get("resourceID").and_then(V::as_int), Some(1 | 2))
-                        && r.get("entity").and_then(V::as_int) != Some(1)
-                    {
+                    if !m.matches_owner(
+                        r.get("resourceID").and_then(V::as_int).ok_or(-7)?,
+                        r.get("entity").and_then(V::as_int),
+                    ) {
                         self.end = true
                     }
                 }
@@ -522,7 +594,10 @@ impl Session<'_> {
         }) {
             return Err(-8);
         }
-        let (uuid, w, h, fps) = display(&info)?;
+        let id9 = l.h.profile == "IDC23";
+        l.emit(22);
+        let (uuid, w, h, fps) = display(&info, id9)?;
+        l.emit(23);
         let audio = mode & 2 != 0;
         if audio
             && !audio_formats::rows(&info, 100, "media").any(|(_, row)| {
@@ -533,35 +608,73 @@ impl Session<'_> {
         {
             return Err(-10);
         }
-        let modes = Modes::initial(info.get("modes").ok_or(-7)?, audio).ok_or(-7)?;
-        self.state.display = uuid.clone();
+        let mut modes = Modes::initial(info.get("modes").ok_or(-7)?, audio).ok_or(-7)?;
+        self.state.display = uuid.to_ascii_lowercase();
         if mode & 1 == 0 {
             self.state.controls = Some(Controls::new(&info, &uuid, (w, h)))
         }
-        self.state.modes = Some(modes);
-        self.call("RECORD", "/", None)?;
-        l.emit(7);
-        self.call(
-            "POST",
-            "/command",
-            Some(self.state.modes.as_ref().unwrap().declaration()),
-        )?;
+        if id9 {
+            // Advertise the receiver's initial ownership before the user take.
+            // A rejection or intervening loss must stop the claim.
+            modes.claim_audio().ok_or(-7)?;
+            let initial = modes.declaration();
+            self.state.modes = Some(modes);
+            self.call("POST", "/command", Some(initial))?;
+            l.emit(24);
+            if self.state.dirty {
+                return Err(-7);
+            }
+        } else {
+            modes.claim().ok_or(-7)?;
+            self.state.modes = Some(modes);
+            self.call("RECORD", "/", None)?;
+            l.emit(7);
+        }
+        let modes = self.state.modes.as_mut().ok_or(-7)?;
+        if id9 {
+            modes.claim().ok_or(-7)?;
+        }
+        let claim = modes.declaration();
+        self.call("POST", "/command", Some(claim))?;
+        l.emit(25);
+        if id9 {
+            if let Some(controls) = &self.state.controls {
+                let event = self.event.as_mut().ok_or(-5)?;
+                for id in &controls.bootstrap {
+                    event.hid_mode(id.clone())?;
+                }
+                if !controls.bootstrap.is_empty() {
+                    l.emit(26);
+                }
+            }
+        }
         let vid = random_id()?;
         let video = self.setup(
             vec![
                 ("type", V::int(110)),
                 ("streamConnectionID", V::int(vid)),
                 ("uuid", V::str(&uuid)),
-                ("latencyMs", V::int(100)),
+                ("latencyMs", V::int(if id9 { 75 } else { 100 })),
             ],
             110,
             vid,
         )?;
-        if video.get("uuid").is_some_and(|u| u.as_str() != Some(&uuid)) {
+        if video
+            .get("uuid")
+            .is_some_and(|u| display_id(u).as_deref() != Some(self.state.display.as_str()))
+        {
             return Err(-6);
         }
         l.h.provider.screen_setup().map_err(|_| -12)?;
-        let socket = l.tcp(port(&video, "dataPort")?)?;
+        let socket = l.tcp_while(port(&video, "dataPort")?, || {
+            self.poll()?;
+            Ok(())
+        })?;
+        l.emit(27);
+        if id9 {
+            self.call("RECORD", "/", None)?;
+            l.emit(7);
+        }
         let sound = if audio {
             let aid = random_id()?;
             if aid == vid {
@@ -606,10 +719,14 @@ impl Session<'_> {
         } else {
             None
         };
+        if audio {
+            l.emit(28);
+        }
         l.check()?;
         let wait = Instant::now();
         l.emit(18);
         loop {
+            self.poll()?;
             if self.control.iap.is_empty() {
                 l.h.provider.persist_verified().map_err(|_| -12)?;
                 if l.h.provider.media_authorized(l.h.generation) {
@@ -619,7 +736,6 @@ impl Session<'_> {
             if wait.elapsed() > Duration::from_secs(20) {
                 return Err(-12);
             }
-            self.poll()?;
             thread::sleep(Duration::from_millis(3))
         }
         l.check()?;
@@ -668,12 +784,13 @@ impl Session<'_> {
                     last = Instant::now()
                 }
             }
-            self.state.ready = output.pump(
+            let video_ready = output.pump(
                 l,
                 self.state.controls.as_ref().map_or(0, |c| c.focus),
                 std::mem::take(&mut self.state.idr),
             )?;
-            if !ready && output.sent_media() {
+            self.state.ready = video_ready && output.sent_media();
+            if !ready && self.state.ready {
                 ready = true;
                 l.emit(15)
             }
@@ -688,12 +805,13 @@ fn port(v: &V, k: &str) -> Result<u16> {
         .map(|n| n as u16)
         .ok_or(-6)
 }
-fn display(info: &V) -> Result<(String, u32, u32, u32)> {
+fn display(info: &V, id9: bool) -> Result<(String, u32, u32, u32)> {
     let displays = info.get("displays").and_then(V::as_array).ok_or(-6)?;
-    for kind in [110, 0] {
-        let mut rows = displays
-            .iter()
-            .filter(|v| v.get("type").and_then(V::as_int) == Some(kind));
+    for kind in [Some(110), Some(0), None] {
+        let mut rows = displays.iter().filter(|v| match kind {
+            Some(n) => v.get("type").and_then(V::as_int) == Some(n),
+            None => id9 && v.get("type").is_none() && displays.len() == 1,
+        });
         let Some(row) = rows.next() else { continue };
         if rows.next().is_some() {
             return Err(-6);
@@ -701,22 +819,30 @@ fn display(info: &V) -> Result<(String, u32, u32, u32)> {
         let mut uuid = None;
         for k in ["uuid", "UUID", "displayUUID"] {
             if let Some(v) = row.get(k) {
-                let id = v
-                    .as_str()
-                    .filter(|s| !s.trim().is_empty() && s.len() <= 128)
-                    .ok_or(-6)?;
-                if uuid.replace(id).is_some_and(|old| old != id) {
+                let id = display_id(v).ok_or(-6)?;
+                if uuid
+                    .as_ref()
+                    .is_some_and(|old: &String| !old.eq_ignore_ascii_case(&id))
+                {
                     return Err(-6);
+                }
+                if uuid.is_none() {
+                    uuid = Some(v.as_str().map(str::to_owned).unwrap_or(id));
                 }
             }
         }
-        let dim = |k| {
-            row.get(k)
+        let dim = |keys: [&str; 3]| {
+            keys.into_iter()
+                .take(if id9 { 3 } else { 1 })
+                .find_map(|k| row.get(k))
                 .and_then(V::as_int)
                 .filter(|n| (64..=16384).contains(n))
                 .ok_or(-6)
         };
-        let (w, h) = (dim("widthPixels")?, dim("heightPixels")?);
+        let (w, h) = (
+            dim(["widthPixels", "pixelWidth", "width"])?,
+            dim(["heightPixels", "pixelHeight", "height"])?,
+        );
         let scale = 1f64.min(1280. / w as f64).min(720. / h as f64);
         let fps = row
             .get("maxFPS")
@@ -725,7 +851,7 @@ fn display(info: &V) -> Result<(String, u32, u32, u32)> {
             .ok_or(-6)?
             .min(30);
         return Ok((
-            uuid.ok_or(-6)?.into(),
+            uuid.ok_or(-6)?,
             (w as f64 * scale) as u32 & !1,
             (h as f64 * scale) as u32 & !1,
             fps as u32,
@@ -791,6 +917,13 @@ pub fn run(l: &Lease, endpoint: u16, mode: u32, dns: &mut Service) -> Result<()>
         "/",
         Some(V::dict(vec![
             ("deviceID", V::str(&l.h.sender_id)),
+            ("macAddress", V::str(&l.h.sender_id)),
+            (
+                "features",
+                V::array(vec![V::str("iAPChannel"), V::str("videoPlayback")]),
+            ),
+            ("statsCollectionEnabled", V::bool(false)),
+            ("updateSessionRequest", V::bool(false)),
             ("name", V::str("HarmonyPlay")),
             ("osName", V::str("HarmonyOS")),
             ("sourceVersion", V::str(&l.h.version)),
@@ -804,6 +937,7 @@ pub fn run(l: &Lease, endpoint: u16, mode: u32, dns: &mut Service) -> Result<()>
         event.secure(r, w).map_err(|_| -5)?;
         event.event = true;
         s.event = Some(event);
+        l.emit(21);
         s.project(&keys.shared_secret, mode, dns)
     })();
     if l.valid_net() && l.h.provider.current(l.h.generation) && result != Err(-5) {
