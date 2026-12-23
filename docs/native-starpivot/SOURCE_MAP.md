@@ -19,7 +19,7 @@
 | Iap2SenderSession.kt、WifiIap2Protocol.kt、Mfi3AccessoryVerifier.kt | ets/platform/BluetoothTransport.ets、native/hypercar-core/src/accessory.rs、session.rs | 真实 SPP 读写、有界队列和认证接口。由 engine.rs、iap.rs、certificate.rs 和 cpp/identity.cpp 实现附件校验、热点交接与控制器签名，见[认证复核](AUTH_AUDIT.md) |
 | HyperCarRepo.kt、Android Service、coroutines | ets/session/CarSessionCoordinator.ets、ets/EntryAbility.ets、runtime.rs | 前台单次、取消、超时、手动重连。按代次和目标核对交接，候选网络由用户确认。Rust 工作线程不访问 ArkTS，界面轮询有界队列，丢弃迟到按键 |
 | WifiJoiner.kt、SessionSocketLease.kt、Network | ets/platform/WifiLeaseManager.ets、cpp/lease.cpp、runtime.rs | 当前唯一车 Wi-Fi、变化作废、netId 绑定、单一可直连源地址、IPv6 scope 和连接端点读回。成功打开的 FD 只交给一个 Rust 所有者，关闭由 Drop 负责 |
-| CarPlayCtrlAdvertiser.kt、CtrlHttpHead.kt、NsdManager | cpp/lease.cpp、mdns.rs | SDK ArkTS mDNS 入口没有限定 netId 的选项。使用指定网络的 5353 UDP 和接口组播。校验入接口、跳数 255、来源、时效与接收端 ID。注册、应答、撤销 _carplay-ctrl._tcp，解析 _airplay._tcp 的 PTR、SRV、TXT、A/AAAA。明确 iAP2 地址及端口可直接使用。缺地址时先核实 HTTP 邀请，缺端口时还须得到匹配的服务记录 |
+| CarPlayCtrlAdvertiser.kt、CtrlHttpHead.kt、NsdManager | cpp/lease.cpp、mdns.rs | SDK ArkTS mDNS 入口没有限定 netId 的选项。使用指定网络的 5353 UDP 和接口组播。校验入接口、跳数 255、来源、时效与接收端 ID。注册、应答、撤销 _carplay-ctrl._tcp，解析 _airplay._tcp 的 PTR、SRV、TXT、A/AAAA。明确 iAP2 地址及端口可直接使用。普通路径缺地址时先核实 HTTP 邀请。303 的已验签 5703 路径允许限定来源的 DNS-SD 发现，详见认证核查 |
 | RustCoreBridge.kt、pairing.rs、auth_setup.rs、crypto.rs、tlv8.rs | cpp/bridge.cpp、session.rs、rtsp.rs | 首次通过 srp6a.rs 及 Pair-Setup 注册，重连核对已保存绑定。验证 M2 和 M4 后在同一控制连接切换加密，再验证 SAP。拒绝自动替换绑定 |
 | airplay.rs、rtsp.rs、rtsp_uri.rs、wifi_iap2.rs、modes.rs、bplist.rs | rtsp.rs、wire.rs、modes.rs、bplist.rs | 有界 RTSP 分帧、CSeq、Session、双向命令、独立事件密钥、iAPSendMessage 消息与回执、SETUP、/info、RECORD、资源状态、反馈及有效租约上的尽力 TEARDOWN。归属丢失即结束，需重新连接 |
 | screen.rs、h264.rs、audio_out.rs、audio_formats.rs、timing.rs | streams.rs、wire.rs、h264.rs、audio_formats.rs | H.264 参数集和 IDR、128 字节帧头、按帧加密及部分写恢复。仅协商 type 100 PCM 48 kHz 双声道，每包 352 帧，RTP 加密、D4 同步、D2/D3 对时。未支持 AAC、Opus、电话、麦克风或副屏 |
@@ -40,3 +40,7 @@ Gateway.ets:241、ApiServer.ets:884–910 和 1224、AuthGrants.ets:30、116–1
 [PhoneIdentity.ets](../../apps/harmonyplay-native/entry/src/main/ets/platform/PhoneIdentity.ets) 使用系统单图选择器和 CoreVisionKit，按蓝牙地址标签及相邻字段提取地址。当前 SDK 26.0.1.130 的公开 @ohos.bluetooth.connection 提供本机名称和远端配对标识，未找到普通应用直接读取本机经典蓝牙地址的接口。HDC 仅用于网络只读诊断。
 
 [Index.ets](../../apps/harmonyplay-native/entry/src/main/ets/pages/Index.ets) 按 engine.rs 的目标摘要查找绑定文件，仅用于决定是否展示配对码。实际连接仍由 CarSessionCoordinator 核对系统配对、等待目标 RFCOMM 接入，由 engine.rs 检查绑定签名和上下文。
+
+## 303 补充
+
+Iap2LinkEngine.kt 的超时、接收窗口与重启逻辑对应 lib.rs、iap.rs。Iap2SenderSession.kt 的 maintainLink、pokeWhileWaiting、重新识别及晚到凭据分支对应 engine.rs、accessory.rs、BluetoothTransport.ets。Iap2EaSessions.kt、Iap2NowPlaying.kt、RouteGuidanceSession.kt 中与本应用能力相符的订阅处理在 bt_business.rs。lease.cpp、mdns.rs 和 runtime.rs 的 Evidence 负责将 5703 发现与晚到 4301 约束到同一会话。详见[核查记录](AUTH_AUDIT.md#303-链路恢复和持续会话)。

@@ -173,7 +173,32 @@ struct Packet {
     bytes: Vec<u8>,
     event: u16,
 }
+struct Flight {
+    wire: Vec<u8>,
+    sent: Instant,
+    retries: u8,
+    gap: bool,
+    expedited: bool,
+}
+#[path = "bt_business.rs"]
+mod bt_business;
 pub struct Protocol {
+    business: bt_business::Business,
+    flights: VecDeque<Flight>,
+    gaps: Vec<Vec<u8>>,
+    gap_at: Option<Instant>,
+    retry_ms: u128,
+    retry_limit: u8,
+    replay: bool,
+    epoch: u8,
+    origin: Vec<u8>,
+    sealed: bool,
+    pub events: VecDeque<u8>,
+    legacy_since: Option<Instant>,
+    ask_legacy: bool,
+    ask_new: bool,
+    probes: u32,
+    last_probe: Instant,
     phase: Phase,
     raw: Vec<u8>,
     control: Vec<u8>,
@@ -202,12 +227,29 @@ pub struct Protocol {
     idle_ms: u128,
     identification_requested: bool,
     deferred_identifications: u8,
+    clock_started: bool,
     deadline: Instant,
     link: Option<Link>,
 }
 impl Protocol {
     pub fn new(expected: Option<[u8; 32]>, local: String, id9: bool, uuid: String) -> Self {
         let p = Self {
+            business: Default::default(),
+            flights: VecDeque::new(),
+            gaps: vec![],
+            gap_at: None,
+            retry_ms: 4000,
+            retry_limit: 0,
+            replay: false,
+            epoch: 0,
+            origin: vec![],
+            sealed: false,
+            events: VecDeque::new(),
+            legacy_since: None,
+            ask_legacy: false,
+            ask_new: false,
+            probes: 0,
+            last_probe: Instant::now(),
             phase: Phase::Syn,
             raw: vec![],
             control: vec![],
@@ -236,12 +278,20 @@ impl Protocol {
             idle_ms: 1000,
             identification_requested: false,
             deferred_identifications: 0,
+            clock_started: false,
             deadline: Instant::now(),
             link: None,
         };
         p
     }
+    fn start_clock(&mut self) {
+        if !self.clock_started {
+            self.deadline = Instant::now();
+            self.clock_started = true;
+        }
+    }
     pub fn startup(&mut self) -> R<()> {
+        self.start_clock();
         if self.phase == Phase::Syn
             && self.link.is_none()
             && self.raw.is_empty()
@@ -252,6 +302,7 @@ impl Protocol {
         Ok(())
     }
     pub fn begin(&mut self, syn: &[u8], reply: &[u8]) -> R<()> {
+        self.start_clock();
         let desc = syn[19..syn.len() - 1]
             .chunks_exact(3)
             .find(|d| d[1] == 0)
@@ -259,6 +310,13 @@ impl Protocol {
         self.channel = desc[0];
         self.seq = reply[5];
         self.written_seq = self.seq;
+        self.origin = syn.to_vec();
+        self.mark(if desc[2] == 1 { 25 } else { 26 });
+        self.retry_limit = syn[17];
+        self.retry_ms = match word(&syn[13..]) {
+            0 => 4000,
+            n => n as u128,
+        };
         self.window = syn[10];
         self.idle_ms = word(&syn[15..]).clamp(100, 10_000) as u128;
         self.ack = syn[5];
@@ -280,8 +338,89 @@ impl Protocol {
         if !self.ready() && self.deadline.elapsed().as_secs() >= 40 {
             return Err("link timeout".into());
         }
-        if self.expected.is_none() && self.last_write.elapsed().as_millis() >= self.idle_ms {
+        if self.phase == Phase::Syn {
+            return Ok(());
+        }
+        if self.expected.is_none()
+            && self.last_write.elapsed().as_millis() >= self.idle_ms
+            && self.gaps.is_empty()
+        {
             self.packet(&[], 0)?;
+        }
+        Ok(())
+    }
+    pub fn replaying(&self) -> bool {
+        self.replay
+    }
+    pub fn seal(&mut self) {
+        self.sealed = true;
+    }
+    pub fn legacy_ready(&self) -> bool {
+        self.legacy_since
+            .is_some_and(|at| at.elapsed().as_secs() >= 3)
+            && self.route.id.is_none()
+    }
+    fn mark(&mut self, e: u8) {
+        if self.events.len() < 32 {
+            self.events.push_back(e)
+        }
+    }
+    fn restart(&mut self) -> R<()> {
+        if self.sealed {
+            return Err("transport changed".into());
+        }
+        if self.epoch >= 4 {
+            return Err("restart limit".into());
+        }
+        let mut fresh = Self::new(
+            self.expected,
+            self.local.clone(),
+            self.id9,
+            self.uuid.clone(),
+        );
+        fresh.epoch = self.epoch + 1;
+        fresh.deadline = self.deadline;
+        fresh.clock_started = true;
+        fresh.raw = std::mem::take(&mut self.raw);
+        fresh.events = std::mem::take(&mut self.events);
+        fresh.mark(5);
+        *self = fresh;
+        Ok(())
+    }
+    fn declarations(&mut self, b: &[u8]) -> R<()> {
+        identification(b)?;
+        if self.expected.is_none() {
+            self.business.identify(b, self.id9)?;
+        }
+        let f = fields(b)?;
+        let list = get(&f, 7)?.unwrap_or_default();
+        self.ask_legacy = list.chunks_exact(2).any(|s| word(s) == 0x5702);
+        self.ask_new = list.chunks_exact(2).any(|s| word(s) == 0x4300);
+        Ok(())
+    }
+    fn probe(&mut self) -> R<()> {
+        if self.expected.is_some()
+            || self.sealed
+            || !self.ready()
+            || !self.queue.is_empty()
+            || !self.control.is_empty()
+            || !self.raw.is_empty()
+            || self.last_probe.elapsed().as_secs() < if self.probes < 12 { 5 } else { 30 }
+        {
+            return Ok(());
+        }
+        self.last_probe = Instant::now();
+        self.probes = self.probes.saturating_add(1);
+        if self.probes <= 6 {
+            self.open_ea()?;
+        }
+        if self.ask_legacy && self.route.wifi.is_none() {
+            self.message(0x5702, &[])?;
+            self.mark(6);
+        }
+        if self.ask_new && self.route.id.is_none() {
+            self.availability()?;
+            self.mark(7);
         }
         Ok(())
     }
@@ -335,6 +474,49 @@ impl Protocol {
         if self.sending.is_some() {
             return Err("pending".into());
         }
+        if self.gap_at.is_some_and(|at| {
+            at.elapsed().as_millis()
+                >= if self.retry_limit == 0 {
+                    100
+                } else {
+                    self.retry_ms * (self.retry_limit as u128 + 1)
+                }
+        }) {
+            return Err("sequence".into());
+        }
+        if self.sent.is_some_and(|at| at.elapsed().as_secs() >= 6) {
+            return Err("challenge".into());
+        }
+        self.probe()?;
+        if self.phase == Phase::Syn && self.syn_written && self.queue.is_empty() {
+            if let Some(offer) = self.link.as_mut().and_then(|l| l.offer.as_mut()) {
+                if offer.due().map_err(|_| "retry limit")? {
+                    let bytes = offer.reply.clone();
+                    self.enqueue(bytes, 0)?;
+                    self.mark(8);
+                }
+            }
+        }
+        if self.retry_limit > 0 {
+            if let Some(f) = self
+                .flights
+                .iter_mut()
+                .find(|f| f.gap || f.sent.elapsed().as_millis() >= self.retry_ms)
+            {
+                if f.retries >= self.retry_limit {
+                    return Err("retry limit".into());
+                }
+                let bytes = f.wire.clone();
+                let gap = f.gap;
+                self.sending = Some(Packet {
+                    bytes: bytes.clone(),
+                    event: 0,
+                });
+                self.replay = true;
+                self.mark(if gap { 10 } else { 9 });
+                return Ok(Some(bytes));
+            }
+        }
         if self.outstanding >= self.window
             && self
                 .queue
@@ -358,22 +540,56 @@ impl Protocol {
             return Err("write mismatch".into());
         }
         self.last_write = Instant::now();
+        if self.replay {
+            self.replay = false;
+            let f = self
+                .flights
+                .iter_mut()
+                .find(|f| f.wire[5] == bytes[5])
+                .ok_or("stale retry")?;
+            f.sent = self.last_write;
+            f.retries += 1;
+            f.gap = false;
+            return Ok(());
+        }
         if bytes == DETECT {
             self.detect_sent = true
         } else if bytes[4] == 192 {
+            if let Some(offer) = self.link.as_mut().and_then(|l| l.offer.as_mut()) {
+                if offer.reply == bytes {
+                    offer.sent = Some(self.last_write)
+                }
+            }
             self.syn_written = self
                 .link
                 .as_ref()
                 .and_then(|l| l.offer.as_ref())
                 .is_some_and(|o| o.reply == bytes)
-        } else if bytes.len() > 10 {
+        } else if bytes.len() > 10 && bytes[4] == 64 {
+            if self.retry_limit > 0 {
+                self.flights.push_back(Flight {
+                    wire: p.bytes,
+                    sent: self.last_write,
+                    retries: 0,
+                    gap: false,
+                    expedited: false,
+                });
+            }
             self.written_seq = bytes[5];
             self.outstanding += 1
         }
         match p.event {
-            0x1d00 => self.identification_requested = true,
-            0xaa02 => self.sent = Some(Instant::now()),
+            0x1d00 => {
+                self.identification_requested = true;
+                self.mark(21);
+            }
+            0xaa00 => self.mark(22),
+            0xaa02 => {
+                self.sent = Some(Instant::now());
+                self.mark(23);
+            }
             0xaa05 => {
+                self.mark(24);
                 // Unsolicited identification updates are acknowledged only
                 // after the challenge succeeds. They never satisfy 1D00.
                 while self.deferred_identifications > 0 {
@@ -400,23 +616,49 @@ impl Protocol {
         }
         Ok(())
     }
+    fn open_ea(&mut self) -> R<()> {
+        if let Some(body) = self.business.open() {
+            self.message(0xea00, &body)?;
+        }
+        Ok(())
+    }
+    pub fn business_update(&mut self, status: u8) -> R<()> {
+        if self.ready() && self.sealed && self.queue.is_empty() && self.outstanding < self.window {
+            if let Some((id, body)) = self.business.update(status) {
+                self.message(id, &body)?;
+            }
+        }
+        Ok(())
+    }
     fn activate(&mut self) -> R<()> {
         self.phase = Phase::Ready;
         if self.expected.is_some() {
             return Ok(());
         }
+        self.last_probe = Instant::now();
         if !self.id9 {
+            self.open_ea()?;
             self.message(0x4e0c, &string(0, &self.uuid))?;
             self.message(0x4e0d, &param(0, &[1]))?;
             self.message(0x4e09, &string(0, "HarmonyPlay"))?;
             self.message(0x5702, &[])?;
         }
+        if self.id9 && self.ask_legacy && !self.ask_new {
+            return self.message(0x5702, &[]);
+        }
+        self.availability()
+    }
+    fn availability(&mut self) -> R<()> {
         let mut wireless = param(0, &[1]);
         wireless.extend(string(1, &self.local));
         self.message(0x4300, &param(1, &wireless))
     }
     pub fn drained(&self) -> bool {
-        self.queue.is_empty() && self.sending.is_none()
+        self.queue.is_empty()
+            && self.sending.is_none()
+            && self.gaps.is_empty()
+            && self.control.is_empty()
+            && self.raw.is_empty()
     }
     pub fn ready(&self) -> bool {
         self.phase == Phase::Ready
@@ -437,7 +679,8 @@ impl Protocol {
                 if !self.identification_requested {
                     return Ok(());
                 }
-                identification(b)?;
+                self.declarations(b)?;
+                self.mark(11);
                 self.identified = true;
                 self.message(0x1d02, &[])?;
                 if self.key.is_none() {
@@ -453,7 +696,15 @@ impl Protocol {
                 self.deferred_identifications += 1;
             }
             (Phase::Ready, 0x1d01) => {
-                identification(b)?;
+                let old = (self.ask_legacy, self.ask_new);
+                self.declarations(b)?;
+                if old != (self.ask_legacy, self.ask_new) {
+                    self.probes = 0;
+                    self.last_probe = Instant::now()
+                        .checked_sub(std::time::Duration::from_secs(5))
+                        .unwrap_or_else(Instant::now);
+                }
+                self.mark(12);
                 self.message(0x1d02, &[])?;
             }
             (_, 0x1d03) => return Err("identification".into()),
@@ -473,6 +724,7 @@ impl Protocol {
                 OsRng
                     .try_fill_bytes(&mut self.challenge)
                     .map_err(|_| "entropy")?;
+                self.mark(13);
                 self.key = Some(key);
                 self.phase = Phase::Challenge;
                 self.message(0xaa02, &param(0, &self.challenge))?
@@ -487,14 +739,29 @@ impl Protocol {
                 {
                     return Err("challenge".into());
                 }
+                self.mark(14);
                 self.challenge.clear();
                 self.phase = Phase::Accepted;
                 self.message(0xaa05, &[])?
             }
-            (Phase::Ready, 0x5703) if self.expected.is_none() => {
-                self.route.credentials(&fields(b)?, true)?
+            (_, 0xea03 | 0x5000 | 0x5002 | 0x5200 | 0x5203)
+                if self.expected.is_none() && self.identified =>
+            {
+                if let Some(event) = self.business.receive(id, b) {
+                    self.mark(event)
+                }
             }
-            (Phase::Ready, 0x4301) if self.expected.is_none() => self.route.endpoint(b)?,
+            (Phase::Ready, 0x5703) if self.expected.is_none() => {
+                self.route.credentials(&fields(b)?, true)?;
+                if self.legacy_since.is_none() {
+                    self.legacy_since = Some(Instant::now());
+                    self.mark(15);
+                }
+            }
+            (Phase::Ready, 0x4301) if self.expected.is_none() => {
+                self.route.endpoint(b)?;
+                self.mark(16);
+            }
             (_, 0xaa00..=0xaa06 | 0x1d00..=0x1d03 | 0x5703 | 0x4301) => {
                 return Err("unexpected proof or endpoint".into())
             }
@@ -503,6 +770,7 @@ impl Protocol {
         Ok(())
     }
     pub fn receive(&mut self, b: &[u8]) -> R<()> {
+        self.start_clock();
         if self.raw.len() + b.len() > 131072
             || (!self.ready() && self.deadline.elapsed().as_secs() > 40)
         {
@@ -513,7 +781,7 @@ impl Protocol {
             if self.raw.starts_with(DETECT) {
                 self.raw.drain(..DETECT.len());
                 if self.phase != Phase::Syn {
-                    return Err("link reset".into());
+                    self.restart()?;
                 }
                 if !self.detect_sent && self.queue.is_empty() {
                     self.enqueue(DETECT.to_vec(), 0)?
@@ -534,6 +802,23 @@ impl Protocol {
             if checksum(&f[9..]) != 0 {
                 return Err("checksum".into());
             }
+            if self.phase != Phase::Syn && f[4] == 128 && n > 10 {
+                if f == self.origin {
+                    continue;
+                }
+                self.restart()?;
+            }
+            if f[4] == 0x10 && f[7] == 0 && n == 9 {
+                if self.expected.is_none() {
+                    return Err("peer reset".into());
+                }
+                self.restart()?;
+                continue;
+            }
+            if self.phase == Phase::Syn && self.epoch > 0 && self.link.is_none() && f[4] == 64 {
+                // Discard stale ACKs between reset and a fresh SYN.
+                continue;
+            }
             if self.phase == Phase::Syn {
                 if f[4] == 128 && n > 10 {
                     let mut link = self.link.take().unwrap_or_else(|| Link {
@@ -547,7 +832,9 @@ impl Protocol {
                     });
                     let repeated = link.offer.as_ref().is_some_and(|o| o.bytes == f);
                     let mut reply = link.syn(&f).map_err(|_| "syn")?;
-                    reply[10] = 32;
+                    if self.expected.is_some() {
+                        reply[10] = 32;
+                    }
                     let end = reply.len() - 1;
                     reply[end] = checksum(&reply[9..end]);
                     link.offer.as_mut().ok_or("syn")?.reply = reply.clone();
@@ -604,7 +891,8 @@ impl Protocol {
                     .retain(|p| p.bytes.len() < 9 || p.bytes[4] != 192);
                 self.begin(&offer.bytes, &offer.reply)?;
             }
-            if f[4] != 64 {
+            let eack = f[4] == 0x60 && n > 10 && f[7] == 0;
+            if f[4] != 64 && !eack {
                 return Err("link retired".into());
             }
             // Cumulative ACKs may retire only bytes that have actually been written.
@@ -612,7 +900,29 @@ impl Protocol {
             if distance > 127 {
                 return Err("ack ahead of write".into());
             }
-            self.outstanding = self.outstanding.min(distance);
+            if distance <= self.outstanding {
+                self.outstanding = distance;
+                self.flights
+                    .retain(|p| self.written_seq.wrapping_sub(p.wire[5]) < distance);
+                if eack {
+                    let seen = &f[9..n - 1];
+                    let offsets: Vec<_> = seen.iter().map(|s| s.wrapping_sub(f[6])).collect();
+                    if offsets.iter().any(|d| *d == 0 || *d > distance) {
+                        return Err("sequence".into());
+                    }
+                    let last = *offsets.iter().max().ok_or("sequence")?;
+                    self.flights.retain(|p| !seen.contains(&p.wire[5]));
+                    for p in &mut self.flights {
+                        if p.wire[5].wrapping_sub(f[6]) < last && !p.expedited {
+                            p.expedited = true;
+                            p.gap = true;
+                        }
+                    }
+                }
+            }
+            if eack {
+                continue;
+            }
             if n == 9 {
                 if f[7] != 0 {
                     return Err("ack channel".into());
@@ -622,27 +932,85 @@ impl Protocol {
             if f[7] != self.channel {
                 return Err("wrong channel".into());
             }
-            if f[5] == self.ack {
+            let delta = f[5].wrapping_sub(self.ack);
+            if delta == 0 || delta > 127 {
                 self.packet(&[], 0)?;
                 continue;
             }
-            if f[5] != self.ack.wrapping_add(1) {
+            if self.expected.is_some() && delta > 32 {
                 return Err("sequence".into());
             }
-            self.ack = f[5];
-            self.packet(&[], 0)?;
-            self.control.extend(&f[9..n - 1]);
-            while self.control.len() >= 6 {
-                let size = word(&self.control[2..]);
-                if self.control[..2] != [64, 64] || size < 6 {
-                    return Err("CSM".into());
+            if delta > 1 {
+                if let Some(old) = self.gaps.iter().find(|v| v[5] == f[5]) {
+                    if old[9..] != f[9..] {
+                        return Err("sequence".into());
+                    }
+                } else {
+                    if self.gaps.iter().map(Vec::len).sum::<usize>() + n > 262144 {
+                        return Err("sequence".into());
+                    }
+                    self.gap_at.get_or_insert_with(Instant::now);
+                    self.gaps.push(f);
                 }
-                if self.control.len() < size {
-                    break;
+            } else {
+                self.deliver(&f)?;
+                while let Some(pos) = self
+                    .gaps
+                    .iter()
+                    .position(|v| v[5] == self.ack.wrapping_add(1))
+                {
+                    let next = self.gaps.swap_remove(pos);
+                    self.deliver(&next)?;
                 }
-                let c: Vec<_> = self.control.drain(..size).collect();
-                self.handle(word(&c[4..]) as u16, &c[6..])?
             }
+            if self.gaps.is_empty() {
+                self.gap_at = None;
+                self.queue.retain(|p| p.bytes[4] != 0x60);
+                self.packet(&[], 0)?;
+            } else if self.retry_limit > 0 {
+                let mut seqs: Vec<_> = self.gaps.iter().map(|v| v[5]).collect();
+                seqs.sort_by_key(|s| s.wrapping_sub(self.ack));
+                seqs.truncate(self.max);
+                let mut ack = vec![
+                    255,
+                    90,
+                    0,
+                    (seqs.len() + 10) as u8,
+                    0x60,
+                    self.written_seq,
+                    self.ack,
+                    0,
+                ];
+                ack.push(checksum(&ack));
+                ack.extend(&seqs);
+                ack.push(checksum(&seqs));
+                if self.queue.front().is_some_and(|p| p.bytes[4] == 0x60) {
+                    self.queue.pop_front();
+                }
+                if self.queue.len() >= 64 {
+                    return Err("queue".into());
+                }
+                self.queue.push_front(Packet {
+                    bytes: ack,
+                    event: 0,
+                });
+            }
+        }
+        Ok(())
+    }
+    fn deliver(&mut self, f: &[u8]) -> R<()> {
+        self.ack = f[5];
+        self.control.extend(&f[9..f.len() - 1]);
+        while self.control.len() >= 6 {
+            let size = word(&self.control[2..]);
+            if self.control[..2] != [64, 64] || size < 6 {
+                return Err("CSM".into());
+            }
+            if self.control.len() < size {
+                break;
+            }
+            let c: Vec<_> = self.control.drain(..size).collect();
+            self.handle(word(&c[4..]) as u16, &c[6..])?
         }
         Ok(())
     }

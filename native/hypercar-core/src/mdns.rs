@@ -11,7 +11,7 @@ use std::{
 const CTRL: &str = "_carplay-ctrl._tcp.local";
 const AIR: &str = "_airplay._tcp.local";
 extern "C" {
-    fn hp_dns_read(p: *mut c_void, fd: i32, out: *mut u8, cap: usize) -> i32;
+    fn hp_dns_read(p: *mut c_void, fd: i32, out: *mut u8, cap: usize, source: *mut u8) -> i32;
 }
 fn word(b: &[u8], i: usize) -> Option<u16> {
     Some(u16::from_be_bytes(b.get(i..i + 2)?.try_into().ok()?))
@@ -86,7 +86,13 @@ fn address(a: IpAddr) -> (u16, Vec<u8>) {
     }
 }
 type Cache = HashMap<(String, u16), (Instant, String, u16)>;
-fn parse(b: &[u8], l: &Lease, cache: &mut Cache, instance: &str, host: &str) -> Option<bool> {
+fn identity(v: &str) -> bool {
+    !v.is_empty()
+        && v.len() <= 63
+        && v.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b":.-".contains(&b))
+}
+fn parse(b: &[u8], source: IpAddr, cache: &mut Cache, instance: &str, host: &str) -> Option<bool> {
     let flags = word(b, 2)?;
     if flags & 0x780f != 0 {
         return None;
@@ -155,16 +161,17 @@ fn parse(b: &[u8], l: &Lease, cache: &mut Cache, instance: &str, host: &str) -> 
                         if id.is_some() {
                             return None;
                         }
-                        id = Some(row[9..].eq_ignore_ascii_case(l.h.receiver_id.as_bytes()))
+                        let value = std::str::from_utf8(&row[9..]).ok()?;
+                        if !identity(value) {
+                            return None;
+                        }
+                        id = Some(value.to_string())
                     }
                 }
-                if id != Some(true) {
-                    port = 1
-                }
-                String::new()
+                id.unwrap_or_default()
             }
             1 | 28 => {
-                let (ty, ip) = address(l.peer.get()?);
+                let (ty, ip) = address(source);
                 if ty != k || ip != v {
                     port = 1
                 }
@@ -172,7 +179,8 @@ fn parse(b: &[u8], l: &Lease, cache: &mut Cache, instance: &str, host: &str) -> 
             }
             _ => continue,
         };
-        changes.push(((s, k), ttl, text, port))
+        let key = if k == 12 { (text.clone(), k) } else { (s, k) };
+        changes.push((key, ttl, text, port))
     }
     for (key, ttl, text, port) in changes {
         if ttl == 0 {
@@ -222,7 +230,7 @@ fn invite(l: &Lease, mut s: TcpStream, peer: SocketAddr) -> Result<()> {
         {
             return Err(-4);
         }
-        let mut seen = false;
+        let mut seen = None;
         for line in lines {
             let (k, v) = line.split_once(':').ok_or(-4)?;
             if k.is_empty()
@@ -233,21 +241,26 @@ fn invite(l: &Lease, mut s: TcpStream, peer: SocketAddr) -> Result<()> {
             }
             match k.to_ascii_lowercase().as_str() {
                 "airplay-receiver-device-id" => {
-                    if seen || !v.trim().eq_ignore_ascii_case(&l.h.receiver_id) {
+                    if seen.is_some()
+                        || !identity(v.trim())
+                        || (!l.receiver().is_empty()
+                            && !v.trim().eq_ignore_ascii_case(l.receiver()))
+                    {
                         return Err(-4);
                     }
-                    seen = true
+                    seen = Some(v.trim().to_string())
                 }
                 "transfer-encoding" => return Err(-4),
                 "content-length" if v.trim() != "0" => return Err(-4),
                 _ => (),
             }
         }
-        if !seen {
-            return Err(-4);
-        }
+        let id = seen.ok_or(-4)?;
         if !l.candidate(peer, true) {
             return Err(-4);
+        }
+        if l.receiver().is_empty() {
+            l.discovered.set(id).map_err(|_| -4)?
         }
         return write(
             l,
@@ -264,7 +277,8 @@ pub struct Service<'a> {
     dst: SocketAddr,
     server: TcpListener,
     port: u16,
-    cache: Cache,
+    sources: HashMap<IpAddr, Cache>,
+    first_seen: Option<(IpAddr, String, u16, Instant)>,
     instance: String,
     host: String,
     next: Instant,
@@ -292,7 +306,8 @@ impl<'a> Service<'a> {
             dst,
             server,
             port,
-            cache: Cache::new(),
+            sources: HashMap::new(),
+            first_seen: None,
             instance: format!("{stem}.{CTRL}"),
             host: format!("{stem}.local"),
             next: Instant::now(),
@@ -335,18 +350,41 @@ impl<'a> Service<'a> {
         let mut b = [0; 9000];
         let mut reply = false;
         for _ in 0..8 {
-            let n =
-                unsafe { hp_dns_read(self.l.raw, self.dns.as_raw_fd(), b.as_mut_ptr(), b.len()) };
+            let mut origin = [0u8; 46];
+            let n = unsafe {
+                hp_dns_read(
+                    self.l.raw,
+                    self.dns.as_raw_fd(),
+                    b.as_mut_ptr(),
+                    b.len(),
+                    origin.as_mut_ptr(),
+                )
+            };
             if n < 0 {
                 return Err(-4);
             }
             if n == 0 {
                 break;
             }
+            let Some(src) = std::str::from_utf8(&origin)
+                .ok()
+                .and_then(|s| s.trim_end_matches(char::from(0)).parse::<IpAddr>().ok())
+            else {
+                continue;
+            };
+            if self.l.peer.get().is_some_and(|ip| ip != src) {
+                continue;
+            }
+            if self.l.peer.get().is_none() && !self.l.h.receiver_id.is_empty() && b[2] & 128 != 0 {
+                continue;
+            }
+            if !self.sources.contains_key(&src) && self.sources.len() >= 8 {
+                continue;
+            }
             reply |= parse(
                 &b[..n as usize],
-                self.l,
-                &mut self.cache,
+                src,
+                self.sources.entry(src).or_default(),
                 &self.instance,
                 &self.host,
             )
@@ -355,7 +393,10 @@ impl<'a> Service<'a> {
         if reply || Instant::now() >= self.next {
             self.announce(120)?
         }
-        self.cache.retain(|_, v| v.0 > Instant::now());
+        self.sources.retain(|_, cache| {
+            cache.retain(|_, v| v.0 > Instant::now());
+            !cache.is_empty()
+        });
         match self.server.accept() {
             Ok((s, p)) => {
                 if !self.invited
@@ -375,39 +416,124 @@ impl<'a> Service<'a> {
 
     fn resolve(&mut self, ask: bool) -> Result<Option<u16>> {
         self.pump()?;
-        let Some(peer) = self.l.peer.get() else {
+        let legacy = self.l.h.receiver_id.is_empty();
+        let evidence = self.l.h.evidence.lock().unwrap().clone();
+        if legacy {
+            if let Some(id) = evidence.id.as_deref() {
+                if !identity(id) {
+                    return Err(-4);
+                }
+                if self.l.receiver().is_empty() {
+                    self.l.discovered.set(id.to_owned()).map_err(|_| -4)?;
+                }
+                if !self.l.receiver().eq_ignore_ascii_case(id) {
+                    return Err(-4);
+                }
+                if let Some(src) = evidence.peer {
+                    if src.is_ipv6() != self.l.local.is_ipv6() {
+                        return Ok(None);
+                    }
+                    let peer = match src {
+                        IpAddr::V4(ip) => SocketAddr::from((ip, 0)),
+                        IpAddr::V6(ip) => SocketAddr::V6(SocketAddrV6::new(ip, 0, 0, self.l.index)),
+                    };
+                    if !self.l.candidate(peer, true) {
+                        return Err(-4);
+                    }
+                }
+                if self.l.peer.get().is_some() && evidence.port.is_some() {
+                    return Ok(evidence.port);
+                }
+            }
+        }
+        if self.l.peer.get().is_some() {
+            if let Some(port) = self.l.h.endpoint {
+                return Ok(Some(port));
+            }
+        } else if !legacy {
             return Ok(None);
-        };
-        if let Some(port) = self.l.h.endpoint {
-            return Ok(Some(port));
         }
         if ask {
             self.send(question(AIR, 12))?
         }
-        if let Some((_, s, _)) = self.cache.get(&(AIR.into(), 12)) {
-            if ask {
-                self.send(question(s, 33))?;
-                self.send(question(s, 16))?
+        let mut found = None;
+        let mut budget = 12;
+        for (&source, cache) in &self.sources {
+            if self.l.peer.get().is_some_and(|ip| ip != source) {
+                continue;
             }
-            if let Some((_, host, port)) = self.cache.get(&(s.clone(), 33)) {
-                let k = address(peer).0;
-                if ask {
-                    self.send(question(host, k))?
+            for ((instance, ty), _) in cache {
+                if *ty != 12 {
+                    continue;
                 }
-                if self.invited
-                    && *port != 0
-                    && self.cache.get(&(s.clone(), 16)).is_some_and(|v| v.2 == 0)
-                    && self.cache.get(&(host.clone(), k)).is_some_and(|v| v.2 == 0)
+                if ask && budget >= 3 {
+                    self.send(question(instance, 33))?;
+                    self.send(question(instance, 16))?;
+                    budget -= 3;
+                }
+                let Some((_, host, port)) = cache.get(&(instance.clone(), 33)) else {
+                    continue;
+                };
+                let kind = address(source).0;
+                if ask && budget > 0 {
+                    self.send(question(host, kind))?;
+                    budget -= 1;
+                }
+                let Some((_, id, _)) = cache.get(&(instance.clone(), 16)) else {
+                    continue;
+                };
+                if !identity(id)
+                    || *port == 0
+                    || (!self.l.receiver().is_empty()
+                        && !id.eq_ignore_ascii_case(self.l.receiver()))
+                    || !cache.get(&(host.clone(), kind)).is_some_and(|a| a.2 == 0)
                 {
-                    return Ok(Some(*port));
+                    continue;
                 }
+                let candidate = (source, id.clone(), *port);
+                if found.as_ref().is_some_and(|old| old != &candidate) {
+                    return Err(-4);
+                }
+                found = Some(candidate);
             }
         }
+        if let Some((source, id, port)) = found {
+            if !self.invited && self.l.peer.get().is_none() {
+                // Leave a short interval for conflicting answers or a real invitation.
+                if !self
+                    .first_seen
+                    .as_ref()
+                    .is_some_and(|(ip, old, p, _)| *ip == source && old == &id && *p == port)
+                {
+                    self.first_seen = Some((source, id.clone(), port, Instant::now()));
+                }
+                if self
+                    .first_seen
+                    .as_ref()
+                    .is_some_and(|(_, _, _, at)| at.elapsed() < Duration::from_millis(800))
+                {
+                    return Ok(None);
+                }
+                let peer = match source {
+                    IpAddr::V4(ip) => SocketAddr::from((ip, port)),
+                    IpAddr::V6(ip) => SocketAddr::V6(SocketAddrV6::new(ip, port, 0, self.l.index)),
+                };
+                if !legacy || !self.l.candidate(peer, true) {
+                    return Err(-4);
+                }
+                if self.l.receiver().is_empty() {
+                    self.l.discovered.set(id).map_err(|_| -4)?;
+                }
+                self.l.emit(20);
+            }
+            return Ok(Some(port));
+        }
+        self.first_seen = None;
         Ok(None)
     }
 }
 // The same netId, interface and generation may own a listener on each family.
-// Without an iAP2 IP, a matching receiver invitation precedes DNS-SD resolution.
+// A 5703-only lease may resolve an unambiguous, source-matched DNS-SD endpoint.
 pub fn connect(leases: &[Lease], mode: u32) -> Result<()> {
     let mut services: Vec<_> = leases.iter().filter_map(|l| Service::new(l).ok()).collect();
     if services.is_empty() {
@@ -420,15 +546,35 @@ pub fn connect(leases: &[Lease], mode: u32) -> Result<()> {
         if ask {
             next = Instant::now() + Duration::from_secs(1)
         }
+        let mut selected: Option<(usize, u16)> = None;
         for i in 0..services.len() {
             if let Some(port) = services[i].resolve(ask)? {
-                let mut chosen = services.swap_remove(i);
-                drop(services);
-                let l = chosen.l;
-                l.emit(if l.local.is_ipv4() { 1 } else { 2 });
-                l.emit(4);
-                return crate::rtsp::run(l, port, mode, &mut chosen);
+                if let Some((old, _)) = selected {
+                    if !services[old]
+                        .l
+                        .receiver()
+                        .eq_ignore_ascii_case(services[i].l.receiver())
+                    {
+                        return Err(-4);
+                    }
+                } else {
+                    selected = Some((i, port));
+                }
             }
+        }
+        if let Some((i, port)) = selected {
+            let mut chosen = services.swap_remove(i);
+            drop(services);
+            let l = chosen.l;
+            l.emit(if l.local.is_ipv4() { 1 } else { 2 });
+            l.h.evidence
+                .lock()
+                .unwrap()
+                .merge(Some(l.receiver()), l.peer.get(), Some(port), None)
+                .map_err(|_| -13)?;
+            l.h.provider.bind_receiver(l.receiver()).map_err(|_| -13)?;
+            l.emit(4);
+            return crate::rtsp::run(l, port, mode, &mut chosen);
         }
         std::thread::sleep(Duration::from_millis(20))
     }

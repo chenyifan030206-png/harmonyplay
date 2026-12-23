@@ -238,7 +238,7 @@ int WifiLease::open(int mode, uint16_t port) {
     }
     return fd;
 }
-int WifiLease::receive(int fd, uint8_t *out, size_t cap) {
+int WifiLease::receive(int fd, uint8_t *out, size_t cap, char *source) {
     sockaddr_storage from{};
     alignas(cmsghdr) unsigned char meta[256]{};
     iovec iov{out, cap};
@@ -253,9 +253,6 @@ int WifiLease::receive(int fd, uint8_t *out, size_t cap) {
     if (n < 0)
         return errno == EAGAIN || errno == EINTR ? 0 : -errno;
     if (n < 12 || (msg.msg_flags & (MSG_CTRUNC | MSG_TRUNC)))
-        return 0;
-    // Before an invitation, accept multicast questions only. No cache entries from unknown senders.
-    if (peer.empty() && (out[2] & 0x80))
         return 0;
     auto &a = reinterpret_cast<sockaddr_in &>(from);
     auto &b = reinterpret_cast<sockaddr_in6 &>(from);
@@ -280,7 +277,10 @@ int WifiLease::receive(int fd, uint8_t *out, size_t cap) {
             c->cmsg_len >= CMSG_LEN(sizeof(int)))
             memcpy(&hops, CMSG_DATA(c), sizeof(hops));
     }
-    return hops == 255 && nic == index && candidate(addr, false) ? static_cast<int>(n) : 0;
+    if (hops != 255 || nic != index || !candidate(addr, false)) return 0;
+    // Caller provides INET6_ADDRSTRLEN bytes. Never expose this value to logs.
+    std::copy_n(addr, INET6_ADDRSTRLEN, source);
+    return static_cast<int>(n);
 }
 extern "C" unsigned hp_select(int bits, int net, const char *iface, const char *peer, char *out, size_t cap) {
     Properties p{};
@@ -308,6 +308,6 @@ extern "C" bool hp_candidate(hp::WifiLease *l, const char *addr, bool pin) { ret
 extern "C" void hp_release(hp::WifiLease *l) { delete l; }
 extern "C" bool hp_current(hp::WifiLease *l) { return l->current(); }
 extern "C" int hp_open(hp::WifiLease *l, int mode, uint16_t port) { return l->open(mode, port); }
-extern "C" int hp_dns_read(hp::WifiLease *l, int fd, uint8_t *out, size_t cap) {
-    return l->receive(fd, out, cap);
+extern "C" int hp_dns_read(hp::WifiLease *l, int fd, uint8_t *out, size_t cap, char *source) {
+    return l->receive(fd, out, cap, source);
 }

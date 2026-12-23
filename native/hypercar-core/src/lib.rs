@@ -18,6 +18,8 @@ struct Offer {
     bytes: Vec<u8>,
     reply: Vec<u8>,
     control: u8,
+    sent: Option<std::time::Instant>,
+    retries: u8,
 }
 struct Link {
     generation: u32,
@@ -35,6 +37,30 @@ fn word(s: &[u8]) -> usize {
     u16::from_be_bytes([s[0], s[1]]) as usize
 }
 
+impl Offer {
+    fn due(&mut self) -> Result<bool, i32> {
+        let interval = word(&self.bytes[13..]);
+        let limit = self.bytes[17];
+        if limit == 0
+            || !self.sent.is_some_and(|at| {
+                at.elapsed().as_millis()
+                    >= if interval == 0 {
+                        4000
+                    } else {
+                        interval as u128
+                    }
+            })
+        {
+            return Ok(false);
+        }
+        if self.retries >= limit {
+            return Err(-5);
+        }
+        self.retries += 1;
+        self.sent = None;
+        Ok(true)
+    }
+}
 impl Link {
     fn syn(&mut self, packet: &[u8]) -> Result<Vec<u8>, i32> {
         if let Some(old) = &self.offer {
@@ -99,6 +125,8 @@ impl Link {
             bytes: packet.to_vec(),
             reply: reply.clone(),
             control,
+            sent: None,
+            retries: 0,
         });
         self.written = false;
         Ok(reply)
@@ -135,20 +163,20 @@ impl Link {
                 return Ok((1, DETECT.to_vec()));
             }
             if !b.starts_with(&[0xff, 0x5a]) {
-                return Err(-2);
+                return Err(-6);
             }
             if b.len() < 9 {
                 return Ok((0, vec![]));
             }
             let n = word(&b[2..]);
             if n < 9 || n == 10 || checksum(&b[..9]) != 0 {
-                return Err(-2);
+                return Err(-7);
             }
             if b.len() < n {
                 return Ok((0, vec![]));
             }
             if checksum(&b[9..n]) != 0 {
-                return Err(-2);
+                return Err(-8);
             }
             let frame: Vec<_> = self.pending.drain(..n).collect();
             match frame[4] {
@@ -166,6 +194,8 @@ impl Link {
                     self.ack = frame;
                     return Ok((3, vec![]));
                 }
+                0x10 => return Err(-9),
+                0x40 => return Err(-10),
                 _ => return Err(-4),
             }
         }
@@ -227,6 +257,24 @@ pub unsafe extern "C" fn hp_ingest(
     }
     // Bytes already queued before the write cannot acknowledge that write.
     if n == 0 && link.offer.is_some() && link.pending.is_empty() {
+        let offer = link.offer.as_mut().unwrap();
+        if link.written && offer.sent.is_some() {
+            match offer.due() {
+                Ok(true) => {
+                    *out = 4;
+                    std::ptr::copy_nonoverlapping(
+                        offer.reply.as_ptr(),
+                        out.add(1),
+                        offer.reply.len(),
+                    );
+                    return offer.reply.len() as i32 + 1;
+                }
+                Err(e) => return e,
+                _ => (),
+            }
+        } else {
+            offer.sent = Some(std::time::Instant::now());
+        }
         link.written = true;
     }
     let bytes = if n == 0 {

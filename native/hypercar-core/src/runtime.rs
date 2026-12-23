@@ -14,7 +14,45 @@ use std::{
 };
 
 pub type Result<T> = std::result::Result<T, i32>;
+// Bluetooth can deliver 4301 after the 5703 lease has already started.
+// All writers compare before filling missing fields; never replace a pin.
+#[derive(Default, Clone)]
+pub struct Evidence {
+    pub id: Option<String>,
+    pub peer: Option<IpAddr>,
+    pub port: Option<u16>,
+    pub key: Option<[u8; 32]>,
+}
+impl Evidence {
+    pub fn merge(
+        &mut self,
+        id: Option<&str>,
+        peer: Option<IpAddr>,
+        port: Option<u16>,
+        key: Option<[u8; 32]>,
+    ) -> std::result::Result<(), String> {
+        if self
+            .id
+            .as_deref()
+            .zip(id)
+            .is_some_and(|(a, b)| !a.eq_ignore_ascii_case(b))
+            || self.peer.zip(peer).is_some_and(|(a, b)| a != b)
+            || self.port.zip(port).is_some_and(|(a, b)| a != b)
+            || self.key.zip(key).is_some_and(|(a, b)| a != b)
+        {
+            return Err("endpoint conflict".into());
+        }
+        if self.id.is_none() {
+            self.id = id.map(str::to_owned)
+        }
+        self.peer = self.peer.or(peer);
+        self.port = self.port.or(port);
+        self.key = self.key.or(key);
+        Ok(())
+    }
+}
 pub struct Handoff {
+    pub evidence: Arc<Mutex<Evidence>>,
     pub generation: u32,
     pub target: String,
     pub profile: String,
@@ -32,6 +70,8 @@ struct Job {
     generation: u32,
     stop: AtomicBool,
     player: AtomicU32,
+    playback: AtomicU32,
+    authorized: AtomicBool,
     events: Mutex<VecDeque<(i32, Instant)>>,
 }
 static JOB: Mutex<Option<Arc<Job>>> = Mutex::new(None);
@@ -39,6 +79,9 @@ static NEXT: Mutex<Option<Handoff>> = Mutex::new(None);
 static LIVE: AtomicU32 = AtomicU32::new(0);
 pub(crate) fn live(g: u32) -> bool {
     LIVE.load(Ordering::Acquire) == g
+}
+pub(crate) fn revoke(g: u32) {
+    let _ = LIVE.compare_exchange(g, 0, Ordering::AcqRel, Ordering::Acquire);
 }
 pub(crate) fn activate(g: u32) {
     LIVE.store(g, Ordering::Release)
@@ -56,7 +99,11 @@ pub(crate) fn offer(h: Handoff) -> Result<()> {
     if h.generation == 0
         || !h.provider.current(h.generation)
         || !safe(&h.sender_id)
-        || !safe(&h.receiver_id)
+        || (if h.receiver_id.is_empty() {
+            h.endpoint.is_some() || h.peer.is_some()
+        } else {
+            !safe(&h.receiver_id)
+        })
         || !safe(&h.version)
         || h.ssid.is_empty()
         || h.ssid.len() > 32
@@ -124,7 +171,8 @@ extern "C" fn hp_poll(g: u32, player: u32) -> i32 {
     let Some(j) = guard.as_ref().filter(|j| j.generation == g) else {
         return -1;
     };
-    j.player.store(player, Ordering::Relaxed);
+    j.player.store(player & 3, Ordering::Relaxed);
+    j.playback.store((player >> 2) & 3, Ordering::Relaxed);
     let mut q = j.events.lock().unwrap();
     while let Some((code, at)) = q.pop_front() {
         if code < 100 || at.elapsed() <= Duration::from_millis(240) {
@@ -132,6 +180,18 @@ extern "C" fn hp_poll(g: u32, player: u32) -> i32 {
         }
     }
     0
+}
+pub(crate) fn playback(g: u32) -> Option<u8> {
+    let guard = JOB.lock().unwrap();
+    let j = guard.as_ref()?;
+    if j.generation != g
+        || !live(g)
+        || j.stop.load(Ordering::Acquire)
+        || !j.authorized.load(Ordering::Acquire)
+    {
+        return None;
+    }
+    Some(j.playback.load(Ordering::Relaxed) as u8)
 }
 impl Job {
     fn emit(&self, n: i32) {
@@ -161,6 +221,8 @@ unsafe extern "C" fn hp_run(g: u32, net: i32, iface: *const c_char, mode: u32) -
         generation: g,
         stop: false.into(),
         player: 0.into(),
+        playback: 3.into(),
+        authorized: false.into(),
         events: Mutex::new(VecDeque::new()),
     });
     *JOB.lock().unwrap() = Some(j.clone());
@@ -216,6 +278,7 @@ pub(crate) struct Lease {
     pub index: u32,
     pub h: Arc<Handoff>,
     pub peer: std::cell::Cell<Option<IpAddr>>,
+    pub discovered: std::cell::OnceCell<String>,
     job: Arc<Job>,
 }
 impl Drop for Lease {
@@ -224,6 +287,9 @@ impl Drop for Lease {
     }
 }
 impl Lease {
+    pub fn receiver(&self) -> &str {
+        self.discovered.get().unwrap_or(&self.h.receiver_id)
+    }
     fn new(bits: i32, h: Arc<Handoff>, net: i32, name: &CString, job: Arc<Job>) -> Result<Self> {
         let peer = CString::new(h.peer.map(|a| a.to_string()).unwrap_or_default()).unwrap();
         let mut buf = [0; 64];
@@ -253,6 +319,7 @@ impl Lease {
                 local,
                 index,
                 peer: std::cell::Cell::new(h.peer),
+                discovered: Default::default(),
                 h,
                 job,
             };
@@ -262,6 +329,9 @@ impl Lease {
     }
     pub fn emit(&self, n: i32) {
         self.job.emit(n)
+    }
+    pub fn allow_playback_status(&self) {
+        self.job.authorized.store(true, Ordering::Release);
     }
     pub fn player(&self) -> u32 {
         self.job.player.load(Ordering::Relaxed)

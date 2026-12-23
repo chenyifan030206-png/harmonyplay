@@ -44,12 +44,28 @@ export class BluetoothTransport {
   private wake?:()=>void
   private receiving:boolean=false
   private firstRead?:Promise<ArrayBuffer>
+  private pendingRead:boolean=false
+  private rxCount:number=0
+  private txCount:number=0
+  private retries:number=0
+  private highWater:number=0
+  private lastTrace:number=0
+  private lastTx:number=0
+  report():void {
+    journal.note('SPP_RX_BLOCKS',this.rxCount)
+    journal.note('SPP_TX_FRAMES',this.txCount)
+    journal.note('SPP_REPLAYS',this.retries)
+    journal.note('SPP_QUEUE_PEAK',this.highWater)
+    if (this.lastTrace) journal.note('LAST_AUTH_EVENT',this.lastTrace)
+    if (this.lastTx) journal.note('LAST_TX_SIZE',this.lastTx)
+  }
   private listener:number = -1
   private fd:number = -1
   private cancelled:boolean = false
   private generation:number
   constructor(generation:number) { this.generation=generation }
   close():void {
+    this.report()
     this.cancelled=true
     this.firstRead=undefined
     this.receiving=false
@@ -91,7 +107,9 @@ export class BluetoothTransport {
       if (socket.getDeviceId(id) === target && bt.getPairedDevices().includes(target) && socket.isConnected(id)) {
         // Arm the first read before listener cleanup, disk journal and UI work.
         // Consume a rejection locally until handshake() awaits this same promise.
+        journal.note('SPP_PEER_MATCHED')
         this.firstRead=this.readFrame().catch((err:Error)=>{
+          if(!this.cancelled) journal.note('SPP_FIRST_READ_ERROR')
           this.readError=err || new Error('SPP_READ_FAILED')
           return new ArrayBuffer(0)
         })
@@ -109,9 +127,14 @@ export class BluetoothTransport {
   private async readFrame():Promise<ArrayBuffer> {
     if (this.cancelled) throw new Error('CANCELLED')
     this.operation='SPP_READ_FAILED'
-    const data=await socket.sppReadAsync(this.fd)
+    const first=this.rxCount===0
+    const reading=socket.sppReadAsync(this.fd)
+    if(first) journal.note('SPP_FIRST_READ_CALL')
+    const data=await reading
     if (this.cancelled) throw new Error('CANCELLED')
-    if (data.byteLength===0) throw new Error('BT_EOF')
+    if (!data || data.byteLength===0) throw new Error('BT_EOF')
+    this.rxCount++
+    if(first) journal.note('SPP_FIRST_READ_DONE',data.byteLength)
     return data
   }
   private async receiveLoop():Promise<void> {
@@ -121,6 +144,8 @@ export class BluetoothTransport {
         if (!this.receiving || this.cancelled) return
         if (!bytes || !bytes.byteLength) throw new Error('BT_EOF')
         if (this.inbox.length>=256 || this.queuedBytes+bytes.byteLength>131072) throw new Error('SPP_OVERFLOW')
+        this.rxCount++
+        this.highWater=Math.max(this.highWater,this.queuedBytes+bytes.byteLength)
         this.inbox.push(bytes)
         this.queuedBytes+=bytes.byteLength
         this.wake?.()
@@ -130,6 +155,25 @@ export class BluetoothTransport {
       this.readError=(e as Error) || new Error('SPP_READ_FAILED')
       this.wake?.()
     }
+  }
+  // A timer wakes the native SYN scheduler without launching another read.
+  private async linkInput():Promise<ArrayBuffer> {
+    if (!this.pendingRead && !this.inbox.length && !this.readError) {
+      this.pendingRead=true
+      this.readFrame().then((bytes:ArrayBuffer)=>{
+        if(this.cancelled) return
+        this.pendingRead=false
+        this.inbox.push(bytes)
+        this.queuedBytes+=bytes.byteLength
+        this.wake?.()
+      }).catch((err:Error)=>{
+        if(this.cancelled) return
+        this.pendingRead=false
+        this.readError=err || new Error('SPP_READ_FAILED')
+        this.wake?.()
+      })
+    }
+    return this.nextInput()
   }
   private async nextInput():Promise<ArrayBuffer> {
     this.operation='SPP_READ_FAILED'
@@ -152,7 +196,9 @@ export class BluetoothTransport {
     // (unlimited). Send one bounded native reply, excluding the bridge tag.
     if (result.length<=1 || result.length>65536) throw new Error('IAP2_INVALID_FRAME')
     this.operation='SPP_WRITE_FAILED'
+    this.lastTx=result.length-1
     await socket.sppWriteAsync(this.fd,result.buffer.slice(1) as ArrayBuffer)
+    this.txCount++
     if (this.cancelled) throw new Error('CANCELLED')
     this.operation='IAP2_WRITE_DONE_FAILED'
   }
@@ -161,13 +207,11 @@ export class BluetoothTransport {
     if (this.cancelled || !authStart(this.generation,target,profile,local,code,dir)) throw new Error('ACCESSORY_START_FAILED')
     this.receiving=true
     this.receiveLoop()
-    try {
-      await this.exchange()
-    } finally {
-      this.receiving=false
-      this.inbox=[]
-      this.queuedBytes=0
-    }
+    await this.exchange()
+  }
+  async maintain():Promise<void> {
+    await this.exchange()
+    throw new Error('INVALID_HANDOFF')
   }
   private async exchange():Promise<void> {
     let input=new ArrayBuffer(0)
@@ -179,11 +223,17 @@ export class BluetoothTransport {
       this.operation='ACCESSORY_STEP_FAILED'
       const result=new Uint8Array(authStep(this.generation,input))
       input=new ArrayBuffer(0)
+      if(result[0]>=5 && result[0]<=32) {
+        this.lastTrace=result[0]
+        if(this.lastTrace>=8 && this.lastTrace<=10) this.retries++
+        journal.note(linkEvent(this.lastTrace))
+        continue
+      }
       if(result[0]===3) {
         this.operation='HANDOFF_FAILED'
         return
       }
-      if(result[0]===0) await new Promise<void>(resolve=>setTimeout(resolve,15))
+      if(result[0]===0) await new Promise<void>(resolve=>setTimeout(resolve,5))
       else if(result[0]===1) {
         input=await this.nextInput()
       } else if(result[0]===2) await this.writeFrame(result)
@@ -194,18 +244,20 @@ export class BluetoothTransport {
   async handshake():Promise<void> {
     if (this.cancelled) throw new Error('CANCELLED')
     this.operation='IAP2_BEGIN_FAILED'
+    journal.note('IAP2_BEGIN_CALL')
     if (!begin(this.generation)) throw new Error('LINK_BUSY')
     journal.note('IAP2_LINK_STARTED')
     let first=true
     while (!this.cancelled) {
       this.operation='SPP_READ_FAILED'
-      let input=first && this.firstRead ? await this.firstRead : await this.readFrame()
+      let input=first && this.firstRead ? await this.firstRead : await this.linkInput()
       this.firstRead=undefined
       if (this.cancelled) throw new Error('CANCELLED')
       if (this.readError) throw this.readError
       this.operation='IAP2_INGEST_FAILED'
       if (first) {
-        journal.note('SPP_FIRST_RX')
+        journal.note('SPP_FIRST_RX',input.byteLength)
+        journal.note('IAP2_FIRST_INGEST_CALL')
         first=false
       }
       while (!this.cancelled) {
@@ -217,7 +269,11 @@ export class BluetoothTransport {
           this.operation='ACCESSORY_START_FAILED'
           return
         }
-        if (result[0] !== 1 && result[0] !== 2) throw new Error('IAP2_INVALID_FRAME')
+        if (result[0]===4) {
+          this.retries++
+          journal.note('SYN_REPLAY',this.retries)
+        }
+        if (result[0] !== 1 && result[0] !== 2 && result[0] !== 4) throw new Error('IAP2_INVALID_FRAME')
         journal.note(result[0]===1?'DETECT_ECHO_PENDING':'SYN_ACK_PENDING')
         await this.writeFrame(result)
         if (this.cancelled) break
@@ -227,4 +283,13 @@ export class BluetoothTransport {
     }
     throw new Error('CANCELLED')
   }
+}
+
+export function linkEvent(code:number):string {
+  const names=['IAP2_RESTART','WIFI_CONFIG_REPROBE','AVAILABILITY_REPROBE','SYN_REPLAY',
+          'DATA_REPLAY','GAP_REPLAY','IDENTIFICATION_RX','IDENTIFICATION_UPDATE','CERT_VERIFIED',
+          'CHALLENGE_VERIFIED','WIFI_5703_RX','SESSION_4301_RX','HUKS_OPEN','HUKS_READY','LEGACY_DISCOVERY','BT_MAINTAIN',
+          'IDENTIFICATION_REQUEST_TX','CERT_REQUEST_TX','CHALLENGE_TX','PROOF_ACCEPT_TX','CONTROL_V1','CONTROL_IDENT_FIRST',
+          'EA_CONFIRMED','EA_DECLINED','PLAYBACK_SUBSCRIBED','PLAYBACK_UNSUBSCRIBED','HUD_SUBSCRIBED','HUD_UNSUBSCRIBED']
+  return names[code-5] ?? 'UNKNOWN_LINK_EVENT'
 }

@@ -29,6 +29,7 @@ enum Request {
     Read,
     Write(Vec<u8>),
     Complete(Box<Handoff>),
+    Trace(u8),
     Failed(i32),
 }
 struct Exchange {
@@ -48,6 +49,16 @@ impl BluetoothIo {
         self.rx
             .recv_timeout(Duration::from_secs(20))
             .map_err(|_| "accessory I/O timeout".into())
+    }
+    pub fn trace(&self, code: u8) -> Result<(), String> {
+        self.tx
+            .send(Request::Trace(code))
+            .map_err(|_| "cancelled".into())
+    }
+    pub fn publish(&self, h: Handoff) -> Result<(), String> {
+        self.tx
+            .send(Request::Complete(Box::new(h)))
+            .map_err(|_| "cancelled".into())
     }
     pub fn receive(&self) -> Result<Vec<u8>, String> {
         self.request(Request::Read)
@@ -120,7 +131,13 @@ unsafe extern "C" fn hp_auth_start(
             };
             let outcome = crate::engine::start(n, &io);
             if let Err(reason) = &outcome {
+                runtime::revoke(g);
                 let code = match reason.as_str() {
+                    "retry limit" => -14,
+                    "restart limit" => -15,
+                    "peer reset" => -16,
+                    "transport changed" => -17,
+                    "link timeout" | "accessory I/O timeout" => -18,
                     "HUKS" => -2,
                     "certificate" => -3,
                     "challenge" => -4,
@@ -142,15 +159,6 @@ unsafe extern "C" fn hp_auth_start(
                     _ => -1,
                 };
                 let _ = io.tx.send(Request::Failed(code));
-            }
-            if let Ok(h) = outcome {
-                if h.generation == g
-                    && h.target == target
-                    && h.profile == profile
-                    && h.provider.current(g)
-                {
-                    let _ = io.tx.send(Request::Complete(Box::new(h)));
-                }
             }
         })
         .is_err()
@@ -188,7 +196,7 @@ unsafe extern "C" fn hp_auth_step(
         if !read && n > 0 {
             return -1;
         }
-        let response = if read {
+        let response = if read && n > 0 {
             std::slice::from_raw_parts(input, n).to_vec()
         } else {
             vec![]
@@ -213,8 +221,8 @@ unsafe extern "C" fn hp_auth_step(
             return (data.len() + 1) as i32;
         }
         Ok(Request::Failed(code)) => return code,
+        Ok(Request::Trace(code)) => *out = code,
         Ok(Request::Complete(h)) => {
-            *guard = None;
             if runtime::offer(*h).is_err() {
                 return -1;
             }

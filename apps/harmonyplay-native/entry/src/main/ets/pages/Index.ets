@@ -283,7 +283,7 @@ struct Index {
       Button('导出脱敏记录').backgroundColor('#285A63').onClick(()=>{
         exportReport(this.context(),journal.report()).then((s:string)=>{this.notice=s})
       })
-      Text('最近 128 条事件，仅手动保存。记录不含车机名称、网络地址、密钥或媒体。').fontColor('#B2CCC8').fontSize(14)
+      Text('最多 128 条事件，仅手动保存。记录不含车机名称、网络地址、密钥或媒体。').fontColor('#B2CCC8').fontSize(14)
     }.width('100%').alignItems(HorizontalAlign.Start).backgroundColor('#192F32').padding(20).borderRadius(22)
   }
   build() {
@@ -292,7 +292,7 @@ struct Index {
         Row() {
           Text('连测匣').fontSize(28).fontWeight(FontWeight.Bold).fontColor(Color.White)
           Blank()
-          Text('BMW   /   0.3.2').fontSize(15).fontColor('#92E2CF')
+          Text('BMW   /   0.3.3').fontSize(15).fontColor('#92E2CF')
         }.width('100%')
         if (this.wide) {
           Row({space:16}) {

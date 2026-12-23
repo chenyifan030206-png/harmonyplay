@@ -89,6 +89,12 @@ class LocalMedia {
       this.show('SELECTED', '已选一首音频。调低系统音量后点播放。')
     } catch (e) { this.error(id, e as BusinessError) }
   }
+  // Preserve the native dashboard in bits 0–1. Bits 2–3 carry the real
+  // playback state for explicitly subscribed receivers. 3 means transitioning.
+  sessionState():number {
+    const playback=this.phase==='PLAYING'?1:(this.phase==='PAUSED'?2:(this.phase==='BUSY'?3:0))
+    return this.displayState() | ((this.active?playback:0)<<2)
+  }
   displayState():number {
     if (!this.active) return 0
     if (this.phase==='PLAYING') return 2

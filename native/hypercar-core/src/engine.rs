@@ -44,10 +44,11 @@ struct Provider {
     public: [u8; 32],
     code: Mutex<Zeroizing<Vec<u8>>>,
     accessory: [u8; 32],
-    advertised: Option<[u8; 32]>,
+    evidence: std::sync::Arc<Mutex<crate::runtime::Evidence>>,
     path: PathBuf,
-    scope: [u8; 32],
-    saved: Option<Pin>,
+    prefix: Sha256,
+    scope: std::sync::OnceLock<[u8; 32]>,
+    saved: std::sync::OnceLock<Option<Pin>>,
     pending: Mutex<Option<Pin>>,
     committed: std::sync::atomic::AtomicBool,
     wifi: Mutex<Protocol>,
@@ -63,7 +64,7 @@ impl Provider {
             return Err("binding size".into());
         }
         let (data, sig) = b.split_at(b.len() - 64);
-        if data[..32] != self.scope
+        if data[..32] != *self.scope.get().ok_or("binding verification")?
             || !crypto::ed25519_verify(&self.public, data, sig.try_into().unwrap())
         {
             return Err("binding verification".into());
@@ -76,8 +77,8 @@ impl Provider {
     fn commit(&self) -> R<()> {
         let mut pending = self.pending.lock().unwrap();
         if let Some((id, key)) = pending.as_ref() {
-            if self.saved.is_none() {
-                let mut b = self.scope.to_vec();
+            if self.saved.get().ok_or("binding verification")?.is_none() {
+                let mut b = self.scope.get().ok_or("binding verification")?.to_vec();
                 b.extend(key);
                 b.extend(id);
                 b.extend(sign(&self.public, &b)?);
@@ -117,6 +118,31 @@ impl Provider {
     }
 }
 impl AuthorizedProvider for Provider {
+    fn bind_receiver(&self, id: &str) -> R<()> {
+        self.check(self.g)?;
+        if id.is_empty() {
+            return Err("receiver ID".into());
+        }
+        let mut hash = self.prefix.clone();
+        hash.update(id.as_bytes());
+        let scope: [u8; 32] = hash.finalize().into();
+        if *self.scope.get_or_init(|| scope) != scope {
+            return Err("binding verification".into());
+        }
+        if self.saved.get().is_some() {
+            return Ok(());
+        }
+        let saved = self.read_pin()?;
+        if let Some((_, key)) = &saved {
+            self.check_pin(key)?;
+            self.code.lock().unwrap().clear();
+        } else if self.code.lock().unwrap().is_empty() {
+            return Err("pair code required".into());
+        }
+        self.saved
+            .set(saved)
+            .map_err(|_| "binding verification".to_string())
+    }
     fn current(&self, g: u32) -> bool {
         g != 0 && g == self.g && crate::runtime::live(g)
     }
@@ -132,7 +158,7 @@ impl AuthorizedProvider for Provider {
         sign(&self.public, b)
     }
     fn receiver(&self) -> Option<Pin> {
-        self.saved.clone()
+        self.saved.get().cloned().flatten()
     }
     fn take_code(&self) -> R<Zeroizing<Vec<u8>>> {
         let code = std::mem::take(&mut *self.code.lock().unwrap());
@@ -142,8 +168,16 @@ impl AuthorizedProvider for Provider {
         Ok(code)
     }
     fn check_pin(&self, k: &[u8; 32]) -> R<()> {
-        if self.advertised.is_some_and(|a| a != *k)
-            || self.saved.as_ref().is_some_and(|(_, a)| a != k)
+        self.evidence
+            .lock()
+            .unwrap()
+            .merge(None, None, None, Some(*k))
+            .map_err(|_| "key mismatch")?;
+        if self
+            .saved
+            .get()
+            .and_then(Option::as_ref)
+            .is_some_and(|(_, a)| a != k)
         {
             return Err("key mismatch".into());
         }
@@ -163,6 +197,9 @@ impl AuthorizedProvider for Provider {
         self.check(g)?;
         self.wifi.lock().unwrap().receive(b)
     }
+    fn take_wifi_event(&self) -> Option<u8> {
+        self.wifi.lock().unwrap().events.pop_front()
+    }
     fn wifi_tx(&self, g: u32) -> R<Option<Vec<u8>>> {
         self.check(g)?;
         self.wifi.lock().unwrap().tx()
@@ -181,15 +218,16 @@ impl AuthorizedProvider for Provider {
     }
     fn persist_verified(&self) -> R<()> {
         self.check(self.g)?;
-        let wifi = self.wifi.lock().unwrap();
+        let mut wifi = self.wifi.lock().unwrap();
         if wifi.ready() && wifi.drained() {
+            wifi.seal();
             drop(wifi);
             self.commit()?
         }
         Ok(())
     }
 }
-pub fn start(n: Negotiation, io: &BluetoothIo) -> R<Handoff> {
+pub fn start(n: Negotiation, io: &BluetoothIo) -> R<()> {
     let g = n.generation;
     if !mac(&n.local) || !n.dir.is_absolute() || !matches!(n.profile.as_str(), "IDC23" | "MGU") {
         return Err("identity".into());
@@ -201,10 +239,12 @@ pub fn start(n: Negotiation, io: &BluetoothIo) -> R<Handoff> {
     if !path.exists() && n.code.is_empty() {
         return Err("pair code required".into());
     }
+    io.trace(17)?;
     let mut public = [0; 32];
     if !unsafe { hp_controller(public.as_mut_ptr(), !path.exists() && !n.code.is_empty()) } {
         return Err("HUKS".into());
     }
+    io.trace(18)?;
     let mut raw: [u8; 32] = Sha256::digest(public).into();
     raw[6] = raw[6] & 15 | 0x80;
     raw[8] = raw[8] & 63 | 0x80;
@@ -228,11 +268,12 @@ pub fn start(n: Negotiation, io: &BluetoothIo) -> R<Handoff> {
         if !crate::runtime::live(g) {
             return Err("cancelled".into());
         }
-        while let Some(data) = bt.tx()? {
-            io.send(data.clone())?;
-            bt.written(&data)?
-        }
-        if bt.ready() && bt.drained() && bt.route.id.is_some() && bt.route.wifi.is_some() {
+        drain(&mut bt, io)?;
+        if bt.ready()
+            && bt.drained()
+            && (bt.route.id.is_some() || bt.legacy_ready())
+            && bt.route.wifi.is_some()
+        {
             break;
         }
         let input = io.receive()?;
@@ -243,8 +284,12 @@ pub fn start(n: Negotiation, io: &BluetoothIo) -> R<Handoff> {
         }
     }
     let accessory = bt.fingerprint()?;
-    let receiver_id = bt.route.id.ok_or("receiver")?;
-    let (ssid, psk, security) = bt.route.wifi.ok_or("network")?;
+    let receiver_id = bt.route.id.clone().unwrap_or_default();
+    if receiver_id.is_empty() {
+        io.trace(19)?
+    }
+    bt.seal();
+    let (ssid, psk, security) = bt.route.wifi.clone().ok_or("network")?;
     let mut hash = Sha256::new();
     hash.update(b"HarmonyPlay.pin.v1");
     hash.update(accessory);
@@ -252,16 +297,23 @@ pub fn start(n: Negotiation, io: &BluetoothIo) -> R<Handoff> {
     hash.update(n.local.as_bytes());
     hash.update(n.target.as_bytes());
     hash.update([0]);
-    hash.update(receiver_id.as_bytes());
-    let mut provider = Provider {
+    let evidence = std::sync::Arc::new(Mutex::new(crate::runtime::Evidence::default()));
+    evidence.lock().unwrap().merge(
+        bt.route.id.as_deref(),
+        bt.route.peer,
+        bt.route.port,
+        bt.route.key,
+    )?;
+    let provider = Provider {
         g,
         public,
         code: Mutex::new(n.code),
         accessory,
-        advertised: bt.route.key,
+        evidence: evidence.clone(),
         path,
-        scope: hash.finalize().into(),
-        saved: None,
+        prefix: hash,
+        scope: Default::default(),
+        saved: Default::default(),
         pending: Mutex::new(None),
         committed: false.into(),
         wifi: Mutex::new(Protocol::new(
@@ -272,15 +324,11 @@ pub fn start(n: Negotiation, io: &BluetoothIo) -> R<Handoff> {
         )),
         controller,
     };
-    provider.saved = provider.read_pin()?;
-    if provider.saved.is_none() && provider.code.lock().unwrap().is_empty() {
-        return Err("pair code required".into());
+    if !receiver_id.is_empty() {
+        provider.bind_receiver(&receiver_id)?
     }
-    if let Some((_, key)) = &provider.saved {
-        provider.check_pin(key)?;
-        provider.code.lock().unwrap().clear()
-    }
-    Ok(Handoff {
+    io.publish(Handoff {
+        evidence: evidence.clone(),
         generation: g,
         target: n.target,
         profile: n.profile,
@@ -291,7 +339,45 @@ pub fn start(n: Negotiation, io: &BluetoothIo) -> R<Handoff> {
         endpoint: bt.route.port,
         receiver_id,
         sender_id: n.local,
-        version: "0.3.2".into(),
+        version: "0.3.3".into(),
         provider: Box::new(provider),
-    })
+    })?;
+    io.trace(20)?;
+    while crate::runtime::live(g) {
+        let input = io.receive()?;
+        if input.is_empty() {
+            bt.idle()?
+        } else {
+            bt.receive(&input)?;
+            if let Some(id) = bt.route.id.as_deref() {
+                evidence.lock().unwrap().merge(
+                    Some(id),
+                    bt.route.peer,
+                    bt.route.port,
+                    bt.route.key,
+                )?;
+            }
+        }
+        if let Some(status) = crate::runtime::playback(g) {
+            bt.business_update(status)?;
+        }
+        drain(&mut bt, io)?;
+    }
+    Ok(())
+}
+fn drain(bt: &mut Protocol, io: &BluetoothIo) -> R<()> {
+    loop {
+        let next = bt.tx()?;
+        while let Some(event) = bt.events.pop_front() {
+            io.trace(event)?
+        }
+        let Some(data) = next else { return Ok(()) };
+        let replay = bt.replaying();
+        io.send(data.clone())?;
+        bt.written(&data)?;
+        // Give an already queued acknowledgement precedence over another timeout.
+        if replay {
+            return Ok(());
+        }
+    }
 }

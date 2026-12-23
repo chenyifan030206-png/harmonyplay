@@ -17,7 +17,7 @@ class WifiLease {
     bool current() const;
     bool candidate(const char *addr, bool pin);
     int open(int mode, uint16_t port);
-    int receive(int fd, uint8_t *out, size_t cap);
+    int receive(int fd, uint8_t *out, size_t cap, char *source);
 };
 int inspectWifi(int net);
 } // namespace hp

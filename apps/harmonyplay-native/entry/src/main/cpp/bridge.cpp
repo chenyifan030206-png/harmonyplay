@@ -56,13 +56,18 @@ napi_value Link(napi_env e, napi_callback_info info) {
                                        "IAP2_SEQUENCE",
                                        "IAP2_ENDPOINT",
                                        "IAP2_PROOF_ORDER",
-                                       "IAP2_INVALID_FRAME"};
-        napi_throw_error(e, nullptr, errors[n < 0 && n >= -13 ? -n : 1]);
+                                       "IAP2_INVALID_FRAME",
+                                       "IAP2_RETRY_LIMIT", "IAP2_RESTART_LIMIT", "IAP2_PEER_RESET",
+                                       "IAP2_TRANSPORT_CHANGED", "IAP2_IO_TIMEOUT"};
+        napi_throw_error(e, nullptr, errors[n < 0 && n >= -18 ? -n : 1]);
         return nullptr;
     }
     if (n < 0) {
         const char *reason = n == -1 ? "IAP2_LINK_LOST" : n == -3 ? "IAP2_BAD_SYN" :
-                             n == -4 ? "IAP2_BAD_ACK" : "IAP2_INVALID_FRAME";
+                             n == -4 ? "IAP2_BAD_ACK" : n == -5 ? "IAP2_RETRY_LIMIT" :
+                             n == -6 ? "IAP2_PREFIX" : n == -7 ? "IAP2_HEADER" :
+                             n == -8 ? "IAP2_PAYLOAD" : n == -9 ? "IAP2_PEER_RESET" :
+                             n == -10 ? "IAP2_EARLY_ACK" : "IAP2_INVALID_FRAME";
         napi_throw_error(e, nullptr, reason);
         return nullptr;
     }

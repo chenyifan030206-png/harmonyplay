@@ -57,6 +57,7 @@ class GateLog {
     this.start = mono()
     this.gen = generation
     this.store?.putSync('active',true)
+    this.note('BUILD_303')
     this.note('PERMISSION_CHECK')
     return this.id
   }
@@ -70,14 +71,18 @@ class GateLog {
   note(code:string, error:number=0):void {
     if (!/^[A-Z0-9_]{1,48}$/.test(code) || !Number.isSafeInteger(error)) return
     this.rows.push(this.id+' '+this.gen+' '+(mono()-this.start)+' NATIVE_RUNTIME '+code+' '+error)
-    this.rows=this.rows.slice(-128)
+    // Keep the initial call sequence as well as the tail of a noisy attempt.
+    if (this.rows.length>128) {
+      if (this.gen>0 && this.rows[0].startsWith(this.id+' ')) this.rows.splice(32,1)
+      else this.rows.shift()
+    }
     try {
       this.store?.putSync('timeline',this.rows.join('\n'))
       this.store?.flush().catch(() => { this.dirty=true })
     } catch { this.dirty=true }
   }
   report(): string {
-    return 'HarmonyPlay 0.3.2 / 302\nattempt generation elapsed_ms source event error\n' +
+    return 'HarmonyPlay 0.3.3 / 303\nattempt generation elapsed_ms source event error_or_value\n' +
       (this.dirty ? 'PERSISTENCE_ERROR\n' : '') + this.rows.join('\n') + '\n'
   }
 }

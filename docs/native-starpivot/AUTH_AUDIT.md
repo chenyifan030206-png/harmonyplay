@@ -45,4 +45,27 @@
 | 建立加密控制 | 核对 session.rs、srp6a.rs、identity.cpp、certificate.rs 与 rtsp.rs。保留首次 M6 和每次 M2、M4、SAP 证明。已绑定车机仍需核验签名和绑定范围。 |
 | 无线附件与持久化 | 对照 [WifiIap2Protocol](https://github.com/fw867/hypercar/blob/7cedbc82472d970ce42202c85f46a423f4e27489/app/src/main/java/io/github/hypercar/iap2/WifiIap2Protocol.kt#L90-L99)。无线声明窗口 32，处理重复或替换 SYN。仅 IDC23 无线通道接受同会话表、正确序号且已写回复的最终 SYN 偕 ACK。该分支只完成链路协商。蓝牙、SAP、无线证明仍需同一附件密钥。写入绑定前检查无线出站队列与待应答命令。 |
 
-仍有兼容边界。未移植 HyperCar 全部链路重传、认证中完整重启、旧式仅 5703 的发现回退及多组无线参数组合。认证交接结束后不继续运行上游长期蓝牙业务循环。遇到不支持的组合会停止。仅进行了编译、链接和包内核对。
+以上为 302 的核查结果。303 对下列环节做了进一步修改。
+
+## 303 链路恢复和持续会话
+
+对照 HyperCar 固定提交的 [Iap2LinkEngine](https://github.com/fw867/hypercar/blob/7cedbc82472d970ce42202c85f46a423f4e27489/app/src/main/java/io/github/hypercar/iap2/Iap2LinkEngine.kt#L592-L651)、[接收窗口和选择确认](https://github.com/fw867/hypercar/blob/7cedbc82472d970ce42202c85f46a423f4e27489/app/src/main/java/io/github/hypercar/iap2/Iap2LinkEngine.kt#L1056-L1105) 和 [Iap2SenderSession](https://github.com/fw867/hypercar/blob/7cedbc82472d970ce42202c85f46a423f4e27489/app/src/main/java/io/github/hypercar/iap2/Iap2SenderSession.kt#L920-L1068)。适用范围为本工程 BMW IDC23 与 MGU 的前台连接。
+
+- [首轮链路](../../native/hypercar-core/src/lib.rs) 和[附件协议](../../native/hypercar-core/src/iap.rs)在实际写回后计时，按对端声明的重试次数及间隔重发 SYN 应答和数据。间隔为零且允许重传时使用 4000 毫秒。重传保留原帧及序号，不再次执行挑战或认证状态迁移。窗口按累计确认推进，扩展确认标出已收数据和待补缺口。乱序缓冲上限 256 KiB，禁止超前确认。重传耗尽会停止。禁重传时不重发数据。
+- 认证过程中收到新 SYN 或 Detect 时保留同次读取中尚未消费的字节，丢弃旧队列、认证密钥、挑战、身份声明、热点和分片，重新协商并验签。相同 SYN 有独立去重规则。无线认证还处理合法 RST。按 HyperCar 的 RFCOMM 规则，蓝牙 RST 终止链路。每条协议实例最多重启四次，不延长原认证时限。蓝牙完成交接后、无线提交绑定后若再要求重启，终止现有租约，需重新连接。
+- [附件工作线程](../../native/hypercar-core/src/engine.rs)发出交接后继续服务同一条 SPP。等待车机开放窗口时按能力清单重探，前 12 次每 5 秒，随后每 30 秒。认证及等待交接总计上限 120 秒。新识别信息改变能力时重新计算。交接后继续收发、保活、处理订阅和晚到的端点。退后台、取消、蓝牙故障或网络失效时退出。不会开启隐形保活或自动重拨。
+- [长期业务](../../native/hypercar-core/src/bt_business.rs)只为 MGU 明确声明的 com.bmw.carplay 协议和 EA 打开能力发起会话，匹配本轮会话编号，等待窗口内最多补开六次。IDC23 不主动开 EA。车机请求播放状态后，仅在无线认证完成时向其报告本应用的停止、播放或暂停状态。HUD 没有可用的本应用导航数据时只报告未激活。未接入第三方播放器、通讯录、外部导航路线、其他 EA 私有业务或 Android 服务。
+- 只有经附件证明的 5703 时，预留 3 秒等待 4301。其后允许使用真实热点申请 WLAN 并走[旧式发现](../../native/hypercar-core/src/mdns.rs)。DNS-SD 限当前租约、同接口、源端口 5353、跳数 255，最多 8 个来源，每个来源最多 128 条记录。PTR、SRV、TXT 和同族地址必须来自同一来源，服务地址须等于来源地址。无邀请时要求候选连续稳定 800 毫秒，多目标冲突中止。同步核对邀请及可能晚到的 4301，禁止更换已确定的公钥、接收端、端口或地址。没有猜测网关、默认端口或外网兜底。
+- 发现只定位候选。首次配对前用真实接收端标识完成绑定范围检查，保留 Pair-Setup、Pair-Verify、SAP、无线证明及同一附件密钥要求。仍不支持开放、WEP、额外双向身份要求、无法确定唯一目标或互相冲突的多组无线参数。出现热点凭据变化时结束本轮，避免让已批准租约切到另一组凭据。
+
+### 从 300 导出反推所缺证据
+
+| 300 的盲区 | 303 的观察位置 |
+|---|---|
+| BT_ACCEPTED 之后无法区分页面异常、原生链路占用和系统首读失败 | SPP_PEER_MATCHED、SPP_FIRST_READ_CALL、SPP_FIRST_READ_DONE 或 ERROR、BT_RENDER_CALL 与 DONE、IAP2_BEGIN_CALL 与 LINK_STARTED。首读提前提交，事件可能交错 |
+| 不能区分有没有收到字节、哪层拒绝 | SPP_FIRST_RX 的字节数、IAP2_FIRST_INGEST_CALL、IAP2_PREFIX、HEADER、PAYLOAD、BAD_SYN、EARLY_ACK、BAD_ACK 和 WRITTEN |
+| SYSTEM_ERROR 0 混合应用错误和无数字码异常 | CONNECT_FAILED 或 BT_MAINTAIN_FAILED、AT_ 操作标记、EXPLICIT_ZERO_CODE 或 NO_NUMERIC_CODE、异常类型和固定错误名。LINK_BUSY 单列 |
+| 不知道本轮验签到哪一步 | CONTROL_V1 或 CONTROL_IDENT_FIRST、识别请求和接收、HUKS_OPEN 与 READY、CERT_REQUEST_TX、CERT_VERIFIED、CHALLENGE_TX、CHALLENGE_VERIFIED、PROOF_ACCEPT_TX。无线链路使用 WIFI_ 前缀 |
+| 不能确定有没有切到旧式发现及交接后 SPP 是否存活 | WIFI_5703_RX、SESSION_4301_RX、LEGACY_DISCOVERY、LEGACY_DNS_RESOLVED、BT_MAINTAIN、重传和重启事件。清理时汇总收包块数、发送帧数、重传次数、队列峰值字节数、最近的认证事件编号与发送长度 |
+
+事件编号见 [linkEvent](../../apps/harmonyplay-native/entry/src/main/ets/platform/BluetoothTransport.ets)。上游原始消息转储不移植。没有把历史日志的零值解释为某个确定系统错误，也没有把静态核查视为车端运行结果。

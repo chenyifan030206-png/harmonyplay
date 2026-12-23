@@ -214,7 +214,7 @@ impl<'a> Channel<'a> {
         if let Some(id) = &self.session {
             extra.push_str(&format!("Session: {id}\r\n"))
         }
-        self.send(format!("{method} {path} RTSP/1.0\r\nCSeq: {}\r\nUser-Agent: HarmonyPlay/0.3.2\r\n{extra}Content-Type: {mime}\r\nContent-Length: {}\r\n\r\n",self.seq,body.len()),body)?;
+        self.send(format!("{method} {path} RTSP/1.0\r\nCSeq: {}\r\nUser-Agent: HarmonyPlay/0.3.3\r\n{extra}Content-Type: {mime}\r\nContent-Length: {}\r\n\r\n",self.seq,body.len()),body)?;
         self.pending = Some((self.seq, Instant::now()));
         Ok(())
     }
@@ -260,6 +260,9 @@ impl<'a> Channel<'a> {
         }
         let g = self.l.h.generation;
         let provider = &self.l.h.provider;
+        while let Some(event) = provider.take_wifi_event() {
+            self.l.emit(30 + event as i32)
+        }
         let Some(data) = provider.wifi_tx(g).map_err(|_| -12)? else {
             return Ok(());
         };
@@ -515,7 +518,7 @@ impl Session<'_> {
         let info = self.call("GET", "/info", None)?;
         if info.get("deviceID").is_some_and(|v| {
             !v.as_str()
-                .is_some_and(|id| id.eq_ignore_ascii_case(&l.h.receiver_id))
+                .is_some_and(|id| id.eq_ignore_ascii_case(l.receiver()))
         }) {
             return Err(-8);
         }
@@ -620,6 +623,7 @@ impl Session<'_> {
             thread::sleep(Duration::from_millis(3))
         }
         l.check()?;
+        l.allow_playback_status();
         l.emit(19);
         l.emit(6);
         l.emit(8);
