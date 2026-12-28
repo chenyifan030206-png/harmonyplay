@@ -18,7 +18,6 @@ pub struct Negotiation {
     pub target: String,
     pub profile: String,
     pub local: String,
-    pub code: zeroize::Zeroizing<Vec<u8>>,
     pub dir: std::path::PathBuf,
     pub syn: Vec<u8>,
     pub syn_ack: Vec<u8>,
@@ -82,7 +81,6 @@ unsafe extern "C" fn hp_auth_start(
     target: *const c_char,
     profile: *const c_char,
     local: *const c_char,
-    code: *const c_char,
     dir: *const c_char,
 ) -> bool {
     let mut active = crate::ACTIVE.lock().unwrap();
@@ -112,7 +110,6 @@ unsafe extern "C" fn hp_auth_start(
         target: target.clone(),
         profile: profile.clone(),
         local: CStr::from_ptr(local).to_string_lossy().into_owned(),
-        code: zeroize::Zeroizing::new(CStr::from_ptr(code).to_bytes().to_vec()),
         dir: CStr::from_ptr(dir).to_string_lossy().into_owned().into(),
         syn: offer.bytes,
         syn_ack: offer.reply,
@@ -141,7 +138,6 @@ unsafe extern "C" fn hp_auth_start(
                     "HUKS" => -2,
                     "certificate" => -3,
                     "challenge" => -4,
-                    "pair code required" => -5,
                     "binding verification" | "key mismatch" => -6,
                     "unsupported network" => -7,
                     "identity" => -8,

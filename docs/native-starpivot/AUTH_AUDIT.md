@@ -17,7 +17,7 @@
 
 - 上游 Java 证书工厂、PKIX 策略、BouncyCastle 解析兼容、JNI 回调、Android 服务和 Network 对象不能直接在 ArkTS/NDK 运行。验签原理可以移植，但必须提供等价的证书解析、信任资源来源与使用许可、密钥保护、配对注册及错误处理。未发现必须由手机持有附件私钥的依据。
 - [airplay.rs 第 5722–5743 行](https://github.com/fw867/hypercar/blob/7cedbc82472d970ce42202c85f46a423f4e27489/rust-core/src/airplay.rs#L5722-L5743) 的 SETUP 固定声明 iPhone16,1、iPhone OS、17.5.1 和特定构建号。按[执行规范](EXECUTION_SPEC_CN.md)不能在鸿蒙冒用这些声明。当前请求使用 HarmonyPlay、HarmonyOS 及交接方提供的合法标识和版本，不预设车机会接受。GPL 源码许可无法证明拥有发送端平台授权。
-- 上游采用固定 SRP 配对码。本工程由车主在首次注册时输入获授权的配对码，不尝试默认值。控制器标识从本应用 HUKS 公钥派生。本机蓝牙地址由用户选择系统信息截图后识别并核对，或按系统信息粘贴，格式校验不能证明地址属于本机。上游的合成有线标识没有进入 4300，本应用只声明无线组。
+- 305 与 HyperCar 使用相同的 Pair-Setup SRP 参数，用户无需输入。控制器标识从本应用 HUKS 公钥派生。本机蓝牙地址由用户选择系统信息截图后识别并核对，或按系统信息粘贴，格式校验不能证明地址属于本机。上游的合成有线标识没有进入 4300，本应用只声明无线组。
 
 ## 鸿蒙调用链
 
@@ -30,7 +30,7 @@
 
 ## 适配范围
 
-本次保留上轮强制 SAP，且要求 Wi-Fi iAP2 独立完成证明。未提供 SAP、无线附件认证静默、不同链路用不同附件公钥、要求额外双向认证、无有效 4301 目标或仅支持不兼容热点安全类型时会停止。上游部分 BMW 档案使用不同顺序或认证组合。未启用历史绑定迁移或兼容降级。未验证具体车辆能否提供用户可获得的配对码，也未证明车机会接受 HarmonyOS 的真实身份声明。
+本次保留上轮强制 SAP，且要求 Wi-Fi iAP2 独立完成证明。未提供 SAP、无线附件认证静默、不同链路用不同附件公钥、要求额外双向认证、无有效 4301 目标或仅支持不兼容热点安全类型时会停止。上游部分 BMW 档案使用不同顺序或认证组合。未启用历史绑定迁移或兼容降级。未证明车机会接受 HarmonyOS 的真实身份声明。
 
 ## 302 接入后核查
 
@@ -69,3 +69,13 @@
 | 不能确定有没有切到旧式发现及交接后 SPP 是否存活 | WIFI_5703_RX、SESSION_4301_RX、LEGACY_DISCOVERY、LEGACY_DNS_RESOLVED、BT_MAINTAIN、重传和重启事件。清理时汇总收包块数、发送帧数、重传次数、队列峰值字节数、最近的认证事件编号与发送长度 |
 
 事件编号见 [linkEvent](../../apps/harmonyplay-native/entry/src/main/ets/platform/BluetoothTransport.ets)。上游原始消息转储不移植。没有把历史日志的零值解释为某个确定系统错误，也没有把静态核查视为车端运行结果。
+
+## 305 首读与自动注册
+
+304 新导出共保留 6 次失败的尾部，第一次开头被日志窗口截断。6 次均出现 SPP_FIRST_READ_ERROR、SPP_READ_FAILED 2901054，SPP_RX_BLOCKS 和 SPP_TX_FRAMES 均为 0。第 2 至第 6 次的 BT_ACCEPTED 到 SPP_READ_FAILED 分别为 2、4、3、5、6 ms。末尾 LOCAL_WIFI_FLAGS 5 属于 startup 的本机检查，没有车机 Wi-Fi 租约。原始日志未入仓。
+
+[华为蓝牙 FAQ](https://developer.huawei.com/consumer/cn/doc/harmonyos-faqs/basic-services-kit-faq-0007/) 将 2901054 列为断链时的读错误，SDK @ohos.bluetooth.socket.d.ts 第 212–222 行定义为 I/O error。日志能确定首读失败，不能区分对端关链、本机栈错误或关闭监听引起的时序影响。304 在首读未决时关闭监听，一次报错即结束。305 在会话清理时才关闭监听，先关客户端再关服务端。只在首包前遇到该码或 EOF 时重新接入，最多三次首读失败，总等待 60 秒，单次首读 15 秒。收到数据后再检查已配对设备和目标 ID，然后才启动 iAP2。后续认证错误不触发此重试。
+
+对照 [HyperCar 两个服务 UUID 和入站宽限](https://github.com/fw867/hypercar/blob/7cedbc82472d970ce42202c85f46a423f4e27489/app/src/main/java/io/github/hypercar/iap2/Iap2Bluetooth.kt#L100-L129) 及 [IDC23 档案](https://github.com/fw867/hypercar/blob/7cedbc82472d970ce42202c85f46a423f4e27489/app/src/main/java/io/github/hypercar/headunit/HeadUnitProfile.kt#L282-L302)，先监听 cafe。IDC23 等待八秒无接入或首读断链后等待一秒，可向同一已选已配对设备的 caff 发起一次安全连接。入站和出站只能有一个读者，迟到的另一连接释放。MGU 保持被动。未操作系统其他蓝牙配置。
+
+核对 [冻结版 srp6a.rs](https://github.com/fw867/hypercar/blob/7cedbc82472d970ce42202c85f46a423f4e27489/rust-core/src/srp6a.rs#L26-L27) 和[本次查询的上游](https://github.com/fw867/hypercar/blob/2a16d26e24888cd5871c711bdb02b719d0c2db88/rust-core/src/srp6a.rs)。Pair-Setup 使用相同的公开固定协议参数，不向用户索取蓝牙确认数字。删除 ArkUI、协调器、N-API 和 Rust 的用户码传递。仅无有效历史绑定且没有绑定冲突时注册，错误的服务端证明、M6 签名、接收端公钥、Pair-Verify、SAP、附件证明均不能授予投送。没有替代身份、未认证路径或多口令尝试。

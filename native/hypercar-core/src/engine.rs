@@ -8,7 +8,6 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf, sync::Mutex};
-use zeroize::Zeroizing;
 type R<T> = Result<T, String>;
 type Pin = (Vec<u8>, [u8; 32]);
 extern "C" {
@@ -42,7 +41,6 @@ struct Provider {
     g: u32,
     controller: String,
     public: [u8; 32],
-    code: Mutex<Zeroizing<Vec<u8>>>,
     accessory: [u8; 32],
     evidence: std::sync::Arc<Mutex<crate::runtime::Evidence>>,
     path: PathBuf,
@@ -135,9 +133,6 @@ impl AuthorizedProvider for Provider {
         let saved = self.read_pin()?;
         if let Some((_, key)) = &saved {
             self.check_pin(key)?;
-            self.code.lock().unwrap().clear();
-        } else if self.code.lock().unwrap().is_empty() {
-            return Err("pair code required".into());
         }
         self.saved
             .set(saved)
@@ -159,13 +154,6 @@ impl AuthorizedProvider for Provider {
     }
     fn receiver(&self) -> Option<Pin> {
         self.saved.get().cloned().flatten()
-    }
-    fn take_code(&self) -> R<Zeroizing<Vec<u8>>> {
-        let code = std::mem::take(&mut *self.code.lock().unwrap());
-        if code.is_empty() {
-            return Err("pair code required".into());
-        }
-        Ok(code)
     }
     fn check_pin(&self, k: &[u8; 32]) -> R<()> {
         self.evidence
@@ -239,12 +227,10 @@ pub fn start(n: Negotiation, io: &BluetoothIo) -> R<()> {
         "hp-{}.pin",
         hex(&Sha256::digest(n.target.as_bytes()))
     ));
-    if !path.exists() && n.code.is_empty() {
-        return Err("pair code required".into());
-    }
     io.trace(17)?;
     let mut public = [0; 32];
-    if !unsafe { hp_controller(public.as_mut_ptr(), !path.exists() && !n.code.is_empty()) } {
+    let create = !path.try_exists().map_err(|_| "binding verification")?;
+    if !unsafe { hp_controller(public.as_mut_ptr(), create) } {
         return Err("HUKS".into());
     }
     io.trace(18)?;
@@ -310,7 +296,6 @@ pub fn start(n: Negotiation, io: &BluetoothIo) -> R<()> {
     let provider = Provider {
         g,
         public,
-        code: Mutex::new(n.code),
         accessory,
         evidence: evidence.clone(),
         path,
@@ -342,7 +327,7 @@ pub fn start(n: Negotiation, io: &BluetoothIo) -> R<()> {
         endpoint: bt.route.port,
         receiver_id,
         sender_id: n.local,
-        version: "0.3.4".into(),
+        version: "0.3.5".into(),
         provider: Box::new(provider),
     })?;
     io.trace(20)?;

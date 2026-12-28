@@ -13,7 +13,6 @@ pub trait AuthorizedProvider {
     fn sign_controller_proof(&self, data: &[u8]) -> Result<[u8; 64], String>;
     fn receiver(&self) -> Option<(Vec<u8>, [u8; 32])>;
     fn public_key(&self) -> [u8; 32];
-    fn take_code(&self) -> Result<zeroize::Zeroizing<Vec<u8>>, String>;
     fn check_pin(&self, key: &[u8; 32]) -> Result<(), String>;
     fn confirmed(&self, id: &[u8], key: [u8; 32]) -> Result<(), String>;
     fn verify_mfi_sap(
@@ -406,7 +405,7 @@ impl PairSetupClient {
         ));
 
         // M3: 客户端公钥 A + 证明 M1
-        let srp = Srp6aClient::start(salt, server_public, &identity.take_code()?)?;
+        let srp = Srp6aClient::start(salt, server_public)?;
         let client_proof = srp
             .client_proof()
             .ok_or_else(|| "pair-setup: SRP B 非法".to_string())?;

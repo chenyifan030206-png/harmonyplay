@@ -6,7 +6,7 @@ extern "C" bool hp_begin(uint32_t);
 extern "C" void hp_end(uint32_t);
 extern "C" int hp_ingest(uint32_t, const uint8_t *, size_t, uint8_t *, size_t);
 
-extern "C" bool hp_auth_start(uint32_t, const char *, const char *, const char *, const char *, const char *);
+extern "C" bool hp_auth_start(uint32_t, const char *, const char *, const char *, const char *);
 extern "C" int hp_auth_step(uint32_t, const uint8_t *, size_t, uint8_t *, size_t);
 extern "C" bool hp_credentials(uint32_t, const char *, const char *, uint8_t *, size_t);
 extern "C" bool hp_run(uint32_t, int, const char *, uint32_t);
@@ -48,7 +48,7 @@ napi_value Link(napi_env e, napi_callback_info info) {
                                        "HUKS_FAILED",
                                        "CERT_REJECTED",
                                        "CHALLENGE_REJECTED",
-                                       "PAIR_CODE_REQUIRED",
+                                       "ACCESSORY_REJECTED",
                                        "PIN_MISMATCH",
                                        "WIFI_UNSUPPORTED",
                                        "IDENTITY_REQUIRED",
@@ -96,18 +96,14 @@ napi_value Runtime(napi_env e, napi_callback_info info) {
     switch (reinterpret_cast<uintptr_t>(op)) {
     case 4:
     case 1: {
-        if (n != (reinterpret_cast<uintptr_t>(op) == 4 ? 6 : 3) || !read(1, first, sizeof(first)) ||
+        if (n != (reinterpret_cast<uintptr_t>(op) == 4 ? 5 : 3) || !read(1, first, sizeof(first)) ||
             !read(2, second, sizeof(second)))
             return Fail(e);
         if (reinterpret_cast<uintptr_t>(op) == 4) {
-            char addr[18]{}, code[33]{}, dir[512]{};
-            size_t len = 0;
-            if (!read(3, addr, sizeof(addr)) || !read(5, dir, sizeof(dir)) ||
-                napi_get_value_string_utf8(e, args[4], nullptr, 0, &len) != napi_ok ||
-                (len && !read(4, code, sizeof(code))))
+            char addr[18]{}, dir[512]{};
+            if (!read(3, addr, sizeof(addr)) || !read(4, dir, sizeof(dir)))
                 return Fail(e);
-            napi_get_boolean(e, hp_auth_start(g, first, second, addr, code, dir), &result);
-            std::fill(std::begin(code), std::end(code), 0);
+            napi_get_boolean(e, hp_auth_start(g, first, second, addr, dir), &result);
             return result;
         }
         std::array<uint8_t, 98> b{};

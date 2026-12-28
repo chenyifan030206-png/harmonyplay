@@ -1,4 +1,4 @@
-//! GPL-3.0 HyperCar .699 SRP client. Pairing code supplied by the owner.
+//! GPL-3.0 HyperCar .699 SRP client. Fixed Pair-Setup parameter from HyperCar, independent of Bluetooth pairing.
 use num_bigint::BigUint;
 use num_traits::Zero;
 use rand_core::{OsRng, RngCore};
@@ -7,7 +7,7 @@ use subtle::ConstantTimeEq;
 
 use crate::crypto;
 
-/// SRP 用户名（AirPlay pair-setup 固定值）。
+const SETUP_CODE: &str = "3939";
 const USERNAME: &str = "Pair-Setup";
 /// RFC 5054 3072-bit 组的 N（与参考实现一致）。
 const N_HEX: &str = concat!(
@@ -49,8 +49,8 @@ impl Srp6aClient {
     /// 用接收端 M2 里的 salt 与 SRP 公钥 B 开始一轮 SRP。
     /// username = "Pair-Setup"、password = "3939"（与 Srp6aClient.kt 常量一致）。
     /// B 非法（B mod N == 0 或 (B - k·v) mod N == 0）时报错。
-    pub fn start(salt: &[u8], server_public: &[u8], code: &[u8]) -> Result<Self, String> {
-        if salt.len() != 16 || server_public.len() != 384 || code.is_empty() {
+    pub fn start(salt: &[u8], server_public: &[u8]) -> Result<Self, String> {
+        if salt.len() != 16 || server_public.len() != 384 {
             return Err("SRP input".into());
         }
         let n = &*N;
@@ -67,7 +67,7 @@ impl Srp6aClient {
         let public_key_a = pad(&g.modpow(&a, n));
 
         let u = BigUint::from_bytes_be(&crypto::sha512(&[&public_key_a, &pad(&big_b)]));
-        let inner = crypto::sha512(&[USERNAME.as_bytes(), b":", code]);
+        let inner = crypto::sha512(&[USERNAME.as_bytes(), b":", SETUP_CODE.as_bytes()]);
         let x = BigUint::from_bytes_be(&crypto::sha512(&[salt, &inner]));
         let verifier = g.modpow(&x, n);
         // S = (B - k·v) mod N；BigUint 减法下溢会 panic，需先判断大小再补 N

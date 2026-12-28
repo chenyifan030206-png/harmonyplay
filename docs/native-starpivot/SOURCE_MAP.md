@@ -39,7 +39,7 @@ Gateway.ets:241、ApiServer.ets:884–910 和 1224、AuthGrants.ets:30、116–1
 
 [PhoneIdentity.ets](../../apps/harmonyplay-native/entry/src/main/ets/platform/PhoneIdentity.ets) 使用系统单图选择器和 CoreVisionKit，按蓝牙地址标签及相邻字段提取地址。当前 SDK 26.0.1.130 的公开 @ohos.bluetooth.connection 提供本机名称和远端配对标识，未找到普通应用直接读取本机经典蓝牙地址的接口。HDC 仅用于网络只读诊断。
 
-[Index.ets](../../apps/harmonyplay-native/entry/src/main/ets/pages/Index.ets) 按 engine.rs 的目标摘要查找绑定文件，仅用于决定是否展示配对码。实际连接仍由 CarSessionCoordinator 核对系统配对、等待目标 RFCOMM 接入，由 engine.rs 检查绑定签名和上下文。
+[Index.ets](../../apps/harmonyplay-native/entry/src/main/ets/pages/Index.ets) 按 engine.rs 的目标摘要查找绑定文件，仅用于显示首次连接或重连按钮。实际连接仍由 CarSessionCoordinator 核对系统配对、等待目标 RFCOMM 接入，由 engine.rs 检查绑定签名和上下文。
 
 ## 303 补充
 
@@ -48,3 +48,7 @@ Iap2LinkEngine.kt 的超时、接收窗口与重启逻辑对应 lib.rs、iap.rs�
 ## 304 补充
 
 见 [IDC23 调用顺序与固定版本行号](IDC23_303_AUDIT_CN.md)。screen_resource.rs、screen_session.rs 和 airplay.rs 的 ID9 顺序对应 rtsp.rs、modes.rs、hid.rs。wifi_iap2.rs 和 rtsp.rs 的分通道组帧与独立应答对应 iap.rs、engine.rs、session.rs、rtsp.rs。鸿蒙适配涉及 WifiLeaseManager.ets、CarSessionCoordinator.ets、GateLog.ets、runtime.rs、media.cpp 和 streams.rs。
+
+## 305 补充
+
+Iap2Bluetooth.kt 的入站优先、出站服务与会话互斥对应 BluetoothTransport.ets。srp6a.rs 和 pairing.rs 的首次注册对应 srp6a.rs 与 session.rs。见[日志和协议核对](AUTH_AUDIT.md#305-首读与自动注册)。

@@ -1,3 +1,4 @@
+import { BusinessError } from '@kit.BasicServicesKit'
 import bt from '@ohos.bluetooth.connection'
 import socket from '@ohos.bluetooth.socket'
 import access from '@ohos.bluetooth.access'
@@ -43,7 +44,8 @@ export class BluetoothTransport {
   private readError?:Error
   private wake?:()=>void
   private receiving:boolean=false
-  private firstRead?:Promise<ArrayBuffer>
+  private firstRead?:ArrayBuffer
+  private abortAdmission?:()=>void
   private pendingRead:boolean=false
   private rxCount:number=0
   private txCount:number=0
@@ -67,18 +69,19 @@ export class BluetoothTransport {
   close():void {
     this.report()
     this.cancelled=true
+    this.abortAdmission?.()
     this.firstRead=undefined
     this.receiving=false
     this.wake?.()
     this.inbox=[]
     this.queuedBytes=0
-    if (this.listener >= 0) closeServer(this.listener)
     if (this.fd >= 0) closeClient(this.fd)
+    if (this.listener >= 0) closeServer(this.listener)
     this.listener=-1
     this.fd=-1
     try { end(this.generation) } catch { journal.note('LINK_RELEASE_FAILED') }
   }
-  async accept(target:string):Promise<void> {
+  async accept(target:string,id9:boolean):Promise<void> {
     if (this.cancelled) throw new Error('CANCELLED')
     if (!wifi.isWifiActive()) throw new Error('WIFI_OFF')
     journal.note('WIFI_ENABLED')
@@ -94,35 +97,112 @@ export class BluetoothTransport {
       })
     })
     if (!this.cancelled) journal.note('SPP_LISTENING')
-    while (!this.cancelled) {
-      const id=await new Promise<number>((resolve,reject) => {
-        socket.sppAccept(this.listener,(err,fd) => {
-          if (err) { reject(err); return }
-          if (this.cancelled) { closeClient(fd); reject(new Error('CANCELLED')); return }
-          resolve(fd)
-        })
-      })
-      if (this.cancelled) { closeClient(id); break }
-      this.fd=id
-      if (socket.getDeviceId(id) === target && bt.getPairedDevices().includes(target) && socket.isConnected(id)) {
-        // Arm the first read before listener cleanup, disk journal and UI work.
-        // Consume a rejection locally until handshake() awaits this same promise.
-        journal.note('SPP_PEER_MATCHED')
-        this.firstRead=this.readFrame().catch((err:Error)=>{
-          if(!this.cancelled) journal.note('SPP_FIRST_READ_ERROR')
-          this.readError=err || new Error('SPP_READ_FAILED')
-          return new ArrayBuffer(0)
-        })
-        this.operation='BT_ACCEPT_DISPATCH_FAILED'
-        closeServer(this.listener)
-        this.listener=-1
-        return
+    if (this.cancelled) throw new Error('CANCELLED')
+    // One owner. Retain the listener until teardown. No iAP state or
+    // authorization can migrate between short-lived RFCOMM connections.
+    await new Promise<void>((resolve,reject) => {
+      let done=false
+      let failures=0
+      let dialTimer=-1
+      let readTimer=-1
+      let dialed=false
+      let accepting=false
+      const finish=(error?:Error):void=>{
+        if(done) return
+        done=true
+        clearTimeout(dialTimer)
+        clearTimeout(readTimer)
+        this.abortAdmission=undefined
+        if(error) reject(error)
+        else resolve()
       }
-      closeClient(id)
-      this.fd=-1
-      journal.note('BT_PEER_REJECTED')
-    }
-    throw new Error('CANCELLED')
+      this.abortAdmission=()=>finish(new Error('CANCELLED'))
+      const listen=():void=>{
+        if(done || accepting || this.fd>=0) return
+        accepting=true
+        try {
+          socket.sppAccept(this.listener,(err,fd)=>{
+            accepting=false
+            if(err) {
+              if(!done && this.fd<0) finish(err)
+              return
+            }
+            admit(fd,false)
+          })
+        } catch(e) { finish(e as Error) }
+      }
+      const scheduleDial=(delay:number):void=>{
+        if(!id9 || dialed || done) return
+        clearTimeout(dialTimer)
+        dialTimer=setTimeout(()=>{
+          if(done || this.cancelled || this.fd>=0 || dialed) return
+          dialed=true
+          try {
+            if(!bt.getPairedDevices().includes(target)) {finish(new Error('UNPAIRED'));return}
+            journal.note('SPP_OUTBOUND_CALL')
+            const client:socket.SppOptions={
+              uuid:'00000000-deca-fade-deca-deafdecacaff',secure:true,type:socket.SppType.SPP_RFCOMM
+            }
+            socket.sppConnect(target,client,(err,fd)=>{
+              if(err) {
+                if(!done) journal.note('SPP_OUTBOUND_FAILED',err.code)
+                return
+              }
+              admit(fd,true)
+            })
+          } catch(e) { if(!done) journal.note('SPP_OUTBOUND_FAILED',(e as BusinessError).code ?? 0) }
+        },delay)
+      }
+      const admit=(id:number,outbound:boolean):void=>{
+        if(done || this.cancelled || this.fd>=0) {
+          if(id!==this.fd) closeClient(id)
+          return
+        }
+        try {
+          if(socket.getDeviceId(id)!==target || !bt.getPairedDevices().includes(target)) {
+            closeClient(id)
+            journal.note('BT_PEER_REJECTED')
+            listen()
+            return
+          }
+          this.fd=id
+          journal.note(outbound?'SPP_OUTBOUND_MATCHED':'SPP_PEER_MATCHED')
+          journal.note('BT_ACCEPTED')
+          readTimer=setTimeout(()=>{
+            if(!done && this.fd===id) finish(new Error('IAP2_TIMEOUT'))
+          },15000)
+          this.readFrame().then((data:ArrayBuffer)=>{
+            if(done || this.cancelled) return
+            if(!bt.getPairedDevices().includes(target)) {finish(new Error('UNPAIRED'));return}
+            if(socket.getDeviceId(id)!==target) {finish(new Error('BT_DENIED'));return}
+            this.firstRead=data
+            this.operation='BT_ACCEPT_DISPATCH_FAILED'
+            finish()
+          }).catch((error:Error)=>{
+            if(done || this.cancelled) return
+            clearTimeout(readTimer)
+            const code=(error as BusinessError)?.code ?? 0
+            journal.note('SPP_FIRST_READ_ERROR',code)
+            try { journal.note('SPP_CONNECTED_AT_ERROR',socket.isConnected(id)?1:0) }
+            catch { journal.note('SPP_STATE_UNAVAILABLE') }
+            closeClient(id)
+            this.fd=-1
+            if((code!==2901054 && error?.message!=='BT_EOF') || ++failures>=3) {
+              finish(error || new Error('SPP_READ_FAILED'))
+              return
+            }
+            journal.note('SPP_REACCEPT',failures)
+            listen()
+            scheduleDial(1000)
+          })
+        } catch(e) {
+          if(this.fd!==id) closeClient(id)
+          finish(e as Error)
+        }
+      }
+      listen()
+      scheduleDial(8000)
+    })
   }
   private async readFrame():Promise<ArrayBuffer> {
     if (this.cancelled) throw new Error('CANCELLED')
@@ -202,9 +282,9 @@ export class BluetoothTransport {
     if (this.cancelled) throw new Error('CANCELLED')
     this.operation='IAP2_WRITE_DONE_FAILED'
   }
-  async authorize(target:string,profile:string,local:string,code:string,dir:string):Promise<void> {
+  async authorize(target:string,profile:string,local:string,dir:string):Promise<void> {
     this.operation='ACCESSORY_START_FAILED'
-    if (this.cancelled || !authStart(this.generation,target,profile,local,code,dir)) throw new Error('ACCESSORY_START_FAILED')
+    if (this.cancelled || !authStart(this.generation,target,profile,local,dir)) throw new Error('ACCESSORY_START_FAILED')
     this.receiving=true
     this.receiveLoop()
     await this.exchange()
@@ -250,7 +330,7 @@ export class BluetoothTransport {
     let first=true
     while (!this.cancelled) {
       this.operation='SPP_READ_FAILED'
-      let input=first && this.firstRead ? await this.firstRead : await this.linkInput()
+      let input=first && this.firstRead ? this.firstRead : await this.linkInput()
       this.firstRead=undefined
       if (this.cancelled) throw new Error('CANCELLED')
       if (this.readError) throw this.readError

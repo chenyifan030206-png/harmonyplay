@@ -10,3 +10,5 @@
 2026-12-23 的 303 修改继续沿用同一 HyperCar GPLv3 基线，涉及 Iap2LinkEngine.kt、Iap2SenderSession.kt、Iap2EaSessions.kt、Iap2NowPlaying.kt、RouteGuidanceSession.kt 的相关逻辑。原生适配范围见 SOURCE_MAP.md。未添加外部库。
 
 2026-12-23 的 304 继续沿用 HyperCar 同一 GPLv3 基线，调整 Iap2LinkEngine、wifi_iap2、rtsp、airplay、modes、screen_resource、screen_session 和 consumer_hid 相关移植逻辑。未引入新的依赖或许可。对应改动见 [IDC23 核查](IDC23_303_AUDIT_CN.md)。
+
+305 的 RFCOMM 调度与自动注册继续使用同一 HyperCar GPLv3 基线。当前上游仅供比对，未新增产品依赖。主机用例不打入 APP。

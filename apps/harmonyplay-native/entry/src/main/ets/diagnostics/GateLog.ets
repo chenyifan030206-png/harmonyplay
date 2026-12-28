@@ -57,7 +57,7 @@ class GateLog {
     this.start = mono()
     this.gen = generation
     try { this.store?.putSync('active',true) } catch { this.dirty=true }
-    this.note('BUILD_304')
+    this.note('BUILD_305')
     this.note('PERMISSION_CHECK')
     return this.id
   }
@@ -84,7 +84,7 @@ class GateLog {
     } catch { this.dirty=true }
   }
   report(): string {
-    return 'HarmonyPlay 0.3.4 / 304\nattempt generation elapsed_ms source event error_or_value\n' +
+    return 'HarmonyPlay 0.3.5 / 305\nattempt generation elapsed_ms source event error_or_value\n' +
       (this.dirty ? 'PERSISTENCE_ERROR\n' : '') + this.rows.join('\n') + '\n'
   }
 }

@@ -16,7 +16,6 @@ struct Index {
   @State private mirror:boolean=false
   @State private playback:boolean=false
   @State private localAddress:string=''
-  @State private pairingCode:string=''
   @State private editing:boolean=true
   @State private reading:boolean=false
   @State private registered:boolean=false
@@ -58,7 +57,6 @@ struct Index {
     session.attach((stage:string,detail:string,active:boolean) => {
       this.active=active
       if (!active || stage==='WIFI_IAP_VERIFIED') this.refreshBinding()
-      if (stage==='PAIR_CODE_REQUIRED') this.registered=false
       if (stage==='UNPAIRED' || stage==='IDENTITY_REQUIRED' || stage==='PIN_MISMATCH') this.editing=true
       this.phase=stage
       this.detail=detail
@@ -67,7 +65,6 @@ struct Index {
   }
   aboutToDisappear():void {
     this.viewEpoch++
-    this.pairingCode=''
     session.detach()
     localMedia.detach()
     hdc.cancel()
@@ -78,7 +75,6 @@ struct Index {
   private refreshBinding():void {
     try { this.registered=bindingExists(this.context().filesDir,this.selected) }
     catch { this.registered=false;this.notice='无法读取本地绑定状态，请检查应用存储与系统加密能力' }
-    if (this.registered) this.pairingCode=''
   }
   private async recognize():Promise<void> {
     if (this.active || this.reading || this.scanning) return
@@ -127,16 +123,13 @@ struct Index {
     if (!['IDC23','MGU'].includes(this.profile)) { this.detail='请先选择车机硬件档案';return }
     const addr=phoneAddress(this.localAddress)
     if (!addr) {this.editing=true;this.addressHint='请核对本机蓝牙地址';return}
-    if (!this.registered && !/^[0-9]{4,16}$/.test(this.pairingCode)) {this.detail='请输入 4–16 位授权配对码';return}
     this.localAddress=addr
     this.editing=false
     this.addressHint=''
-    const code=this.registered?'':this.pairingCode
-    this.pairingCode=''
     try {
       this.prefs?.putSync('ownBt',addr)
       this.prefs?.flush().catch(()=>{this.notice='本机地址未保存'})
-      session.connect(this.context(),new Car(this.selected,this.name),this.profile,(this.mirror?1:0)+(this.playback?2:0),addr,code)
+      session.connect(this.context(),new Car(this.selected,this.name),this.profile,(this.mirror?1:0)+(this.playback?2:0),addr)
     }
     catch { this.detail='无法建立本轮记录，未发起连接' }
   }
@@ -181,7 +174,6 @@ struct Index {
         ForEach(this.choices,(item:Car)=>{
           Button(item.name).width('100%').backgroundColor('#304F50').onClick(()=>{
             if (this.selected!==item.id) this.profile=''
-            this.pairingCode=''
             this.selected=item.id
             this.name=item.name
             this.refreshBinding()
@@ -212,10 +204,6 @@ struct Index {
           }
         }.width('100%')
       }
-      if (!this.active && this.selected && !this.registered && !this.choices.length) {
-        TextInput({text:this.pairingCode,placeholder:'首次 AirPlay 配对码（4–16 位数字）'}).type(InputType.NUMBER_PASSWORD)
-          .enableAutoFill(false).maxLength(16).onChange((v:string)=>{this.pairingCode=v})
-      }
       Text(this.phase).fontSize(13).fontColor('#92E2CF')
       Text(this.detail).fontSize(16).fontColor(Color.White).lineHeight(24)
       if (this.selected) {
@@ -224,7 +212,7 @@ struct Index {
           .backgroundColor(this.active?'#FFD0C8':'#8FF1D3').fontColor('#122B2E')
           .enabled(!this.reading && !this.scanning && !this.choices.length).onClick(()=>this.connect())
       }
-      Text('仅连接本人授权车机。配对码不保存，验签失败会停止。')
+      Text('仅连接本人授权车机。首次自动注册，验签失败会停止。')
         .fontSize(14).lineHeight(21).fontColor('#FFD4A5')
     }.width('100%').padding(20).alignItems(HorizontalAlign.Start).backgroundColor('#183538').borderRadius(24)
   }
@@ -292,7 +280,7 @@ struct Index {
         Row() {
           Text('连测匣').fontSize(28).fontWeight(FontWeight.Bold).fontColor(Color.White)
           Blank()
-          Text('BMW   /   0.3.4').fontSize(15).fontColor('#92E2CF')
+          Text('BMW   /   0.3.5').fontSize(15).fontColor('#92E2CF')
         }.width('100%')
         if (this.wide) {
           Row({space:16}) {

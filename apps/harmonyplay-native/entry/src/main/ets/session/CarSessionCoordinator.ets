@@ -26,6 +26,7 @@ export function describe(e:Error):string {
     case 'LINK_BUSY': return '上一轮蓝牙链路尚未释放'
     case 'IAP2_BEGIN_FAILED': return '无法启动原生蓝牙握手'
     case 'IAP2_INGEST_FAILED': return '原生蓝牙帧处理失败'
+    case 'IAP2_TIMEOUT': return '蓝牙已接入，但未收到车机首包'
     case 'SPP_READ_FAILED': return '读取车机蓝牙数据失败'
     case 'SPP_WRITE_FAILED': return '发送蓝牙应答失败'
     case 'SPP_OVERFLOW': return '蓝牙接收队列超限，已断开'
@@ -52,10 +53,9 @@ export function describe(e:Error):string {
     case 'IAP2_TRANSPORT_CHANGED': return '车机重新协商，请重新连接'
     case 'IAP2_IO_TIMEOUT': return '等待附件响应超时'
     case 'BT_EOF': return '车机已关闭蓝牙链路'
-    case 'HUKS_FAILED': return '控制器密钥不可用，请核对设备密钥能力与首次配对码'
+    case 'HUKS_FAILED': return '控制器密钥不可用，请核对设备密钥服务与本机绑定'
     case 'CERT_REJECTED': return '附件证书链或证书策略校验失败'
     case 'CHALLENGE_REJECTED': return '附件挑战超时或签名无效'
-    case 'PAIR_CODE_REQUIRED': return '首次注册需要本车授权配对码'
     case 'PIN_MISMATCH': return '本车身份与已保存绑定不一致，已停止'
     case 'WIFI_UNSUPPORTED': return '车机热点安全类型或参数不受支持'
     case 'IDENTITY_REQUIRED': return '需要本机真实蓝牙地址'
@@ -74,19 +74,19 @@ class CarSessionCoordinator {
   private render?: Render
   attach(render:Render):void { this.render=render }
   detach():void { this.stop(); this.render=undefined }
-  connect(ctx:common.UIAbilityContext, car:Car, profile:string, mode:number,local:string,code:string):string {
+  connect(ctx:common.UIAbilityContext, car:Car, profile:string, mode:number,local:string):string {
     this.stop()
     const g=++this.gen
     const id=journal.begin(g)
     const transport=new BluetoothTransport(g)
     this.current=transport
     this.render?.('PERMISSION_CHECK','正在核对配对与系统权限',true)
-    this.run(ctx,car,profile,transport,g,mode,local,code).catch((e:Error) => this.rejected(transport,e,false))
+    this.run(ctx,car,profile,transport,g,mode,local).catch((e:Error) => this.rejected(transport,e,false))
     return id
   }
   private rejected(transport:BluetoothTransport,e:Error,maintenance:boolean):void {
       if (this.current !== transport) return
-      const known=['IAP2_EARLY_ACK','IAP2_PREFIX','IAP2_HEADER','IAP2_PAYLOAD','IAP2_RETRY_LIMIT','IAP2_RESTART_LIMIT','IAP2_PEER_RESET','IAP2_TRANSPORT_CHANGED','IAP2_IO_TIMEOUT','SPP_OVERFLOW','IAP2_BAD_SYN','IAP2_BAD_ACK','IAP2_LINK_LOST','IAP2_IDENTIFICATION','IAP2_SEQUENCE','IAP2_ENDPOINT','IAP2_PROOF_ORDER','LINK_BUSY','BT_DENIED','BT_OFF','WIFI_OFF','UNPAIRED','BT_EOF','IAP2_INVALID_FRAME','ACCESSORY_START_FAILED','NETWORK_CHANGED','NO_SAME_LINK_ROUTE','CANDIDATE_DENIED','WIFI_AMBIGUOUS','INVALID_HANDOFF','RUNTIME_BUSY','ACCESSORY_REJECTED','HUKS_FAILED','CERT_REJECTED','CHALLENGE_REJECTED','PAIR_CODE_REQUIRED','PIN_MISMATCH','WIFI_UNSUPPORTED','IDENTITY_REQUIRED']
+      const known=['IAP2_TIMEOUT','IAP2_EARLY_ACK','IAP2_PREFIX','IAP2_HEADER','IAP2_PAYLOAD','IAP2_RETRY_LIMIT','IAP2_RESTART_LIMIT','IAP2_PEER_RESET','IAP2_TRANSPORT_CHANGED','IAP2_IO_TIMEOUT','SPP_OVERFLOW','IAP2_BAD_SYN','IAP2_BAD_ACK','IAP2_LINK_LOST','IAP2_IDENTIFICATION','IAP2_SEQUENCE','IAP2_ENDPOINT','IAP2_PROOF_ORDER','LINK_BUSY','BT_DENIED','BT_OFF','WIFI_OFF','UNPAIRED','BT_EOF','IAP2_INVALID_FRAME','ACCESSORY_START_FAILED','NETWORK_CHANGED','NO_SAME_LINK_ROUTE','CANDIDATE_DENIED','WIFI_AMBIGUOUS','INVALID_HANDOFF','RUNTIME_BUSY','ACCESSORY_REJECTED','HUKS_FAILED','CERT_REJECTED','CHALLENGE_REJECTED','PIN_MISMATCH','WIFI_UNSUPPORTED','IDENTITY_REQUIRED']
       const err=e || new Error('SYSTEM_ERROR')
       const operation=transport.failureStage()
       journal.note(maintenance?'BT_MAINTAIN_FAILED':'CONNECT_FAILED')
@@ -98,7 +98,8 @@ class CarSessionCoordinator {
         if (err instanceof TypeError) journal.note('EXCEPTION_TYPE')
         if (err instanceof RangeError) journal.note('EXCEPTION_RANGE')
       }
-      const hint=stage==='SYSTEM_ERROR'?describe(err):describe(new Error(stage))
+      const hint=stage==='SPP_READ_FAILED' && code===2901054?'蓝牙数据通道已断开，请在车机重新发起连接':
+        (stage==='SYSTEM_ERROR'?describe(err):describe(new Error(stage)))
       this.fail(stage,code && stage!=='SYSTEM_ERROR'?hint+' · '+code:hint,code)
   }
   private deadline(t:BluetoothTransport,ms:number,code:string):void {
@@ -110,17 +111,17 @@ class CarSessionCoordinator {
       }
     },ms)
   }
-  private async run(ctx:common.UIAbilityContext,car:Car,profile:string,t:BluetoothTransport,g:number,mode:number,local:string,code:string):Promise<void> {
+  private async run(ctx:common.UIAbilityContext,car:Car,profile:string,t:BluetoothTransport,g:number,mode:number,local:string):Promise<void> {
     const cars=await paired(ctx)
     if (t!==this.current) return
     if (!cars.some((item:Car) => item.id===car.id)) throw new Error('UNPAIRED')
     journal.note(profile==='IDC23'?'PROFILE_IDC23':'PROFILE_MGU')
     journal.note('WAIT_PAIRED_CAR')
-    this.render?.('WAIT_PAIRED_CAR','请在已选车机上发起连接',true)
+    this.render?.('WAIT_PAIRED_CAR',profile==='IDC23'?'正在连接，可在车机上发起无线连接':'请在已选车机上发起连接',true)
     this.deadline(t,60000,'BT_TIMEOUT')
-    await t.accept(car.id)
+    await t.accept(car.id,profile==='IDC23')
     if (t!==this.current) return
-    journal.note('BT_ACCEPTED')
+    journal.note('SPP_INPUT_READY')
     journal.note('BT_RENDER_CALL')
     this.render?.('BT_ACCEPTED','蓝牙已接入，等待车机链路协商',true)
     journal.note('BT_RENDER_DONE')
@@ -130,7 +131,7 @@ class CarSessionCoordinator {
     journal.note('IAP2_LINK_ACK')
     this.deadline(t,120000,'ACCESSORY_TIMEOUT')
     this.render?.('ACCESSORY_VERIFY','正在核对附件身份与本轮交接',true)
-    await t.authorize(car.id,profile,local,code,ctx.filesDir)
+    await t.authorize(car.id,profile,local,ctx.filesDir)
     if(t!==this.current) return
     journal.note('HANDOFF_READ_CALL')
     const handoff=credentials(g,car.id,profile)
